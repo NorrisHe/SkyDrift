@@ -1,0 +1,44 @@
+# Local runs and recordings
+/bin/
+/general/results/
+voice-[0-9]*/
+paint-[0-9]*/
+desktop-[0-9]*/
+*.pcm
+*.log
+
+# Model directories and weights
+/omni/
+/planner/
+/deploy/omni/
+/deploy/planner/
+*.safetensors
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Go binaries and coverage
+/cmd/server/server
+/cmd/voice/voice
+/voice
+*.exe
+*.test
+/coverage.out
+
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.coverage
+
+# Editor and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
