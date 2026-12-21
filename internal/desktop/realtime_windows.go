@@ -96,6 +96,16 @@ func (s *session) say(r *response, phase, text string) {
 	}()
 }
 
+func resultText(status string) string {
+	return map[string]string{
+		"completed":  "模型报告任务已完成",
+		"paused":     "任务已暂停",
+		"cancelled":  "任务已取消",
+		"failed":     "任务失败",
+		"incomplete": "已达到操作步数上限",
+	}[status]
+}
+
 func (s *session) finish(status, reason string) {
 	r := s.active
 	if r == nil {
@@ -106,7 +116,7 @@ func (s *session) finish(status, reason string) {
 	s.active = nil
 	r.Status = status
 	r.Reason = reason
-	text := "Task " + status
+	text := resultText(status)
 	r.Output = []message{{"content": []message{{"type": "output_text", "text": text}}}}
 	if (r.Mode == "immediate" || r.Mode == "async") && reason != "barge_in" && reason != "replaced" && reason != "disconnected" {
 		s.say(r, "result", text)
@@ -176,7 +186,7 @@ func (s *session) handle(e event) error {
 		s.latest = r
 		s.emit("response.created", message{"response": r, "request_id": e.ID})
 		if mode == "async" {
-			s.say(r, "acknowledgement", "Task received")
+			s.say(r, "acknowledgement", "任务已接收，完成后会自动回复。")
 		}
 		opt := s.opt
 		opt.Goal = e.Response.Input
@@ -210,7 +220,7 @@ func (s *session) handle(e event) error {
 				return errors.New("no deferred result")
 			}
 			r.delivered = true
-			s.say(r, "result", "Task "+r.Status)
+			s.say(r, "result", resultText(r.Status))
 			return nil
 		}
 		if r != s.active {
@@ -233,70 +243,77 @@ func (s *session) listen() {
 	var d detector
 	version := &s.version
 	for {
+		// Older PCM clients stop sending after exactly 500 ms of silence.
+		var idle <-chan time.Time
+		if s.audio && d.quiet >= 50 {
+			idle = time.After(150 * time.Millisecond)
+		}
+		var data []byte
 		select {
 		case <-s.ctx.Done():
 			return
-		case data := <-s.blocks:
-			var raw, ref [160]int16
-			var render []byte
-			select {
-			case render = <-s.render:
-			default:
-			}
-			for i := range raw {
-				raw[i] = int16(binary.LittleEndian.Uint16(data[i*2:]))
-				if len(render) != 0 {
-					ref[i] = int16(binary.LittleEndian.Uint16(render[i*2:]))
-				}
-			}
-			clean, voice := proc.block(raw[:], ref[:])
-			if !s.mic {
-				clean = data
-				voice = false
-				var power float64
-				for _, v := range raw {
-					power += float64(v) * float64(v)
-				}
-				voice = power > 160*180*180
-			}
-			start, pcm, discard := d.feed(clean, voice)
-			if start {
-				version.Add(1)
-				s.frozen.Store(true)
-				select {
-				case s.done <- result{status: "speech"}:
-				case <-s.ctx.Done():
-					return
-				}
-			}
-			if pcm == nil {
-				continue
-			}
-			if discard {
-				s.frozen.Store(false)
-				s.emit("input_audio_buffer.discarded", message{})
-				continue
-			}
-			s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32})
-			id := version.Load()
-			go func() {
-				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-				defer cancel()
-				ch, err := s.opt.Network.Connect(ctx)
-				intent := ""
-				if err == nil {
-					defer ch.Close()
-					intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load()})
-				}
-				if version.Load() != id {
-					return
-				}
-				select {
-				case s.voices <- voiceResult{intent, pcm, err, id}:
-				case <-s.ctx.Done():
-				}
-			}()
+		case <-idle:
+		case data = <-s.blocks:
 		}
+		var raw, ref [160]int16
+		var render []byte
+		select {
+		case render = <-s.render:
+		default:
+		}
+		for i := range len(data) / 2 {
+			raw[i] = int16(binary.LittleEndian.Uint16(data[i*2:]))
+			if len(render) != 0 {
+				ref[i] = int16(binary.LittleEndian.Uint16(render[i*2:]))
+			}
+		}
+		clean, voice := data, false
+		if s.mic {
+			clean, voice = proc.block(raw[:], ref[:], d.turn != nil)
+		} else {
+			var power float64
+			for _, v := range raw {
+				power += float64(v) * float64(v)
+			}
+			voice = power > 160*180*180
+		}
+		start, pcm, discard := d.feed(clean, voice)
+		if start {
+			version.Add(1)
+			s.frozen.Store(true)
+			select {
+			case s.done <- result{status: "speech"}:
+			case <-s.ctx.Done():
+				return
+			}
+		}
+		if pcm == nil {
+			continue
+		}
+		if discard {
+			s.frozen.Store(false)
+			s.emit("input_audio_buffer.discarded", message{})
+			continue
+		}
+		s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32})
+		id := version.Load()
+		go func() {
+			ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+			defer cancel()
+			ch, err := s.opt.Network.Connect(ctx)
+			intent := ""
+			if err == nil {
+				defer ch.Close()
+				intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load()})
+			}
+			if version.Load() != id {
+				return
+			}
+			select {
+			case s.voices <- voiceResult{intent, pcm, err, id}:
+			case <-s.ctx.Done():
+			}
+		}()
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,14 @@ Check each result before continuing. Never use a terminal, execute commands, cha
 `
 const pointerPrompt = `Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x,y],[x,y]]], ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 `
+
+func repeated(a Action, history []string) bool {
+	if len(history) == 0 || a.Tool != "type" && a.Tool != "click" {
+		return false
+	}
+	last, err := parse(history[len(history)-1])
+	return err == nil && last.Tool == a.Tool && last.Text == a.Text && slices.Equal(last.Points, a.Points)
+}
 
 func (o Options) Run(parent context.Context) (status string, err error) {
 	if o.Steps < 1 || o.Steps > 50 || o.Delay < 0 || o.Delay > 30 {
@@ -97,9 +106,13 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				if s.Status != "paused" && s.Status != "budget" && s.Status != "running" {
 					return errors.New("no paused task")
 				}
-				if s.Window != win {
+				if s.Window.Handle == 0 || s.Window != win {
 					return errors.New("return to original window")
 				}
+				if err := s.resumeAudio(); err != nil {
+					return err
+				}
+				s.Writer = ""
 				state = *s
 				state.Keyboard = state.Keyboard || o.Keyboard
 			} else {
@@ -122,6 +135,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 			if status == "model_done" {
 				state.PCM = nil
 				state.History = nil
+				state.Facts = nil
 				state.Typing = ""
 				state.Writer = ""
 				state.Window = window{}
@@ -176,6 +190,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}
 	}
 	var memory visualMemory
+	recheck := false
 	for i := 0; i < o.Steps; i++ {
 		if err = g.check(ctx); err != nil {
 			return "", err
@@ -186,7 +201,18 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		} else {
 			instruction += pointerPrompt + u.snapshot(g.win, g.screen)
 		}
-		instruction += fmt.Sprintf("Foreground: %q\nNotes: %q\nRecent actions: %q", g.win.Title, state.Notes, state.History)
+		instruction += fmt.Sprintf("Foreground: %q\nNotes: %q", g.win.Title, state.Notes)
+		if len(state.History) > 0 {
+			recent := []rune(strings.Join(state.History, "\n"))
+			instruction += "\nActions already delivered to Windows:\n" + string(recent[max(0, len(recent)-3000):])
+			instruction += "\nInspect the current image. Do not repeat successful actions. If the requested text is already present and no more steps are required, return [\"done\"]."
+		}
+		if len(state.Facts) != 0 {
+			instruction += fmt.Sprintf("\nVisual facts: %q", state.Facts)
+		}
+		if recheck {
+			instruction += "\nThe duplicate action was blocked. Check the new image. If the goal is satisfied return [\"done\"]. Do not send the same input again."
+		}
 		if state.Typing != "" {
 			instruction += fmt.Sprintf(" Interrupted text: %q. Characters sent: %d (-1 unknown). Check the caret before completing the missing text.", state.Typing, state.Typed)
 		}
@@ -235,23 +261,31 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		if err = g.check(ctx); err != nil {
 			return "", err
 		}
+		action, err := parse(raw)
+		if o.Live && err != nil {
+			return "", err
+		}
+		if o.Live && repeated(action, state.History) {
+			if recheck || i+1 == o.Steps {
+				return "", errors.New("repeated action, inspect the current document")
+			}
+			recheck = true
+			continue
+		}
+		recheck = false
 		if o.Progress != nil {
 			o.Progress(raw)
 		}
 		if !o.Live {
 			return "preview", nil
 		}
-		action, err := parse(raw)
-		if err != nil {
-			return "", err
-		}
 		if action.Tool == "done" {
 			return "model_done", nil
 		}
-		if action.Tool == "click" && len(state.History) > 0 && state.History[len(state.History)-1] == raw {
-			return "", errors.New("repeated click")
-		}
 		if action.Tool == "type" {
+			if state.Typing == action.Text && state.Typed != 0 {
+				return "", errors.New("interrupted text may already be present, check the caret before retrying")
+			}
 			state.Typing = action.Text
 			state.Typed = -1
 			state.Writer = owner
@@ -272,11 +306,15 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 					})
 				}
 			}
-			state.History = append(state.History, "Interrupted: "+err.Error())
 			return "", err
+		}
+		if action.Tool == "remember" {
+			state.Facts = append(state.Facts, action.Text)
+			state.Facts = state.Facts[max(0, len(state.Facts)-12):]
 		}
 		if action.Tool == "type" {
 			state.Typing = ""
+			state.Typed = 0
 			state.Writer = ""
 		}
 		if len(action.Points) > 0 {
@@ -293,9 +331,6 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		g.win = foreground()
 		state.Window = g.win
 		raw = strings.TrimSpace(raw)
-		if len(raw) > 512 {
-			raw = raw[:512]
-		}
 		state.History = append(state.History, raw)
 		state.History = state.History[max(0, len(state.History)-8):]
 		if err = save(); err != nil {

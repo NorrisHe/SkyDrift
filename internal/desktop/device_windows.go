@@ -133,39 +133,38 @@ func play(ctx context.Context, pcm []byte, reference chan<- []byte) error {
 	}
 	ticker := time.NewTicker(2 * time.Millisecond)
 	defer ticker.Stop()
-	pending := 0
+	const depth = 6
+	head, pending := 0, 0
 	for len(pcm) > 0 || pending > 0 {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		for len(pcm) > 0 && pending < 3 {
-			b := &d.buffers[pending]
-			clear(b.samples[:])
-			n := copy(unsafe.Slice((*byte)(unsafe.Pointer(&b.samples[0])), 320), pcm)
-			pcm = pcm[n:]
-			if err := d.buffer("Write", b); err != nil {
-				return err
-			}
-			pending++
-		}
-		for i := 0; i < pending; i++ {
-			b := &d.buffers[i]
-			for b.header.Flags&1 == 0 {
+		if pending == depth || len(pcm) == 0 {
+			for d.buffers[head].header.Flags&1 == 0 {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-ticker.C:
 				}
 			}
-			if reference != nil {
-				data := append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&b.samples[0])), 320)...)
-				select {
-				case reference <- data:
-				default:
-				}
+			head = (head + 1) % depth
+			pending--
+			continue
+		}
+		b := &d.buffers[(head+pending)%depth]
+		clear(b.samples[:])
+		block := unsafe.Slice((*byte)(unsafe.Pointer(&b.samples[0])), 320)
+		pcm = pcm[copy(block, pcm):]
+		if err := d.buffer("Write", b); err != nil {
+			return err
+		}
+		pending++
+		if reference != nil {
+			select {
+			case reference <- append([]byte(nil), block...):
+			default:
 			}
 		}
-		pending = 0
 	}
 	return nil
 }

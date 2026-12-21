@@ -24,7 +24,7 @@ func TestDelayedEchoAndNearSpeech(t *testing.T) {
 				mic[i] += int16(rng.IntN(9000) - 4500)
 			}
 		}
-		data, voice := p.block(mic[:], render[b*160:(b+1)*160])
+		data, voice := p.block(mic[:], render[b*160:(b+1)*160], false)
 		if len(data) != 320 {
 			t.Fatal("block size")
 		}
@@ -40,12 +40,35 @@ func TestDelayedEchoAndNearSpeech(t *testing.T) {
 	}
 }
 
+func TestQuietSyllable(t *testing.T) {
+	var mic, silence [160]int16
+	for i := range mic {
+		mic[i] = 150
+	}
+	p := processor{blocks: 150, noise: 20, gain: 3}
+	_, start := p.block(mic[:], silence[:], false)
+	_, keep := p.block(mic[:], silence[:], true)
+	if start || !keep {
+		t.Fatal("quiet audio should only sustain an existing turn")
+	}
+}
+
 func TestSpeechBoundary(t *testing.T) {
 	var d detector
-	for i := 0; i < 150; i++ {
-		start, pcm, bad := d.feed(make([]byte, 320), i >= 40 && i < 100)
-		if start != (i == 47) || bad || (pcm != nil) != (i == 149) {
+	for i := 0; i < 240; i++ {
+		start, pcm, bad := d.feed(make([]byte, 320), i >= 40 && i < 100 || i >= 150 && i < 175)
+		if start != (i == 47) || bad || (pcm != nil) != (i == 239) {
 			t.Fatal(i)
 		}
+	}
+}
+
+func TestPCMEndsAfterHalfSecondSilence(t *testing.T) {
+	var d detector
+	for i := range 100 {
+		d.feed(make([]byte, 320), i < 50)
+	}
+	if _, pcm, bad := d.feed(nil, false); bad || len(pcm) != 32000 {
+		t.Fatal("lost final PCM turn")
 	}
 }

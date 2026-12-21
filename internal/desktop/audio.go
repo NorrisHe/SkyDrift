@@ -3,6 +3,7 @@ package desktop
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 )
 
 // Audio uses 10 ms blocks at 16 kHz. The adaptive filter tracks the delay
@@ -10,6 +11,7 @@ import (
 type processor struct {
 	history            [8192]float64
 	weights            [256]float64
+	renderEnergy       [31]float64
 	pos, delay, blocks int
 	noise, gain        float64
 }
@@ -22,12 +24,14 @@ func energy(samples []float64) float64 {
 	return sum
 }
 
-func (p *processor) block(mic, render []int16) ([]byte, bool) {
+func (p *processor) block(mic, render []int16, speaking bool) ([]byte, bool) {
 	var raw, clean [160]float64
 	p.blocks++
+	var playback float64
 	for i, v := range mic {
 		raw[i] = float64(v)
 		p.history[(p.pos+i)&8191] = float64(render[i])
+		playback += float64(render[i]) * float64(render[i])
 	}
 	// Estimate the strongest echo tap before adapting the short impulse response.
 	rawEnergy := energy(raw[:])
@@ -69,7 +73,8 @@ func (p *processor) block(mic, render []int16) ([]byte, bool) {
 		}
 	}
 	p.pos = (p.pos + 160) & 8191
-	rms := math.Sqrt(energy(clean[:]) / 160)
+	cleanEnergy := energy(clean[:])
+	rms := math.Sqrt(cleanEnergy / 160)
 	if p.blocks == 1 {
 		p.noise = 60
 		p.gain = 1
@@ -90,8 +95,14 @@ func (p *processor) block(mic, render []int16) ([]byte, bool) {
 	for i, x := range clean {
 		binary.LittleEndian.PutUint16(data[2*i:], uint16(int16(max(-32768., min(32767., x*gate*p.gain)))))
 	}
-	voiced := p.blocks > 130 && rawEnergy > 160*45*45 && rms > max(90., p.noise*2.8) && rms*gate*p.gain > 180
-	if refEnergy > 160*100*100 && energy(clean[:]) < 0.08*rawEnergy {
+	threshold := max(240., p.noise*4)
+	if speaking {
+		threshold = max(90., p.noise*2.8)
+	}
+	voiced := p.blocks > 130 && rms > threshold && rms*gate*p.gain > 180
+	// Cover speaker latency while the echo filter is still finding the delay.
+	p.renderEnergy[p.blocks%len(p.renderEnergy)] = playback
+	if cleanEnergy < 0.12*slices.Max(p.renderEnergy[:]) || refEnergy > 160*100*100 && cleanEnergy < 0.08*rawEnergy {
 		voiced = false
 	}
 	return data, voiced
@@ -130,7 +141,7 @@ func (d *detector) feed(data []byte, speech bool) (start bool, utterance []byte,
 	} else {
 		d.quiet++
 	}
-	if d.quiet < 50 && len(d.turn) < 2800*320 {
+	if d.quiet < 65 && data != nil && len(d.turn) < 2800*320 {
 		return false, nil, false
 	}
 	utterance = d.turn

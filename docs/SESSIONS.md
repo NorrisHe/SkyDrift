@@ -35,8 +35,12 @@ Use `--cancel` to discard unfinished work while keeping notes or `--forget`
 to clear both. Neither command undoes desktop input or deletes documents. Use one live session per desktop.
 
 Session files are plaintext under `%LOCALAPPDATA%\SkyDrift\sessions`.
-The Go client uses `desktop-<name>.json`. Legacy Python checkpoints are
-left untouched and cannot be resumed by this client. A paused session keeps
+The Go client uses `desktop-<name>.json`. If absent, it reads the original
+`session-<name>.json` without modifying it. Stop the old client first.
+Resume requires the same window. Text goals are synthesized again. For
+voice goals, restore the original `bin/desktop-*/goal.pcm` before resuming.
+After a successful import the new file takes precedence. Forgetting a task
+does not erase the original file or recording. A paused session keeps
 the audio needed to resume. Notes and recent actions accompany requests.
 Keep secrets out of notes. The client retains at most 12 notes of 200
 characters each.
@@ -122,7 +126,7 @@ Selecting `--microphone` or `--audio-input` already starts realtime mode.
   two new frames. The GPU worker decodes the group and uses the latest pair.
 - `--microphone` captures mono speech at 16 kHz. Speech interrupts playback
   and freezes input until the model classifies the turn. Keep turns under
-  28 seconds and allow 500 ms of silence. There is no wake word or speaker
+  28 seconds and allow 650 ms of silence. There is no wake word or speaker
   verification. Nearby speech may trigger actions.
 - `--speak` uses Windows SAPI. The Go audio processor uses a playback
   reference, adaptive echo filtering, noise gating and gain control.
