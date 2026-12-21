@@ -1,72 +1,108 @@
 # SkyDrift
 
-SkyDrift lets you control a Windows desktop by voice or text. The client
-sends audio, screenshots and UI metadata to Qwen3-Omni over SSH. It checks
-each proposed action locally before sending keyboard or mouse input.
+SkyDrift controls a Windows desktop from speech or text. The Windows client
+and gateway are Go binaries. Python runs only on the inference host.
+
+- The client captures the desktop, reads Windows UI Automation controls,
+  checks proposed actions and sends keyboard or mouse input.
+- KCP exchanges WebRTC connection information. Ordered Pion WebRTC data
+  channels carry audio, screenshots, continuous H.264 video and replies.
+- The gateway checks video freshness and calls a local Qwen3-Omni worker.
+  Only the client can commit desktop actions.
+
+## Build
+
+Use Go 1.26.2 or later. Build the Windows x64 client in PowerShell.
+
+~~~powershell
+$env:CGO_ENABLED = '0'
+go build -trimpath -ldflags="-s -w" -o bin/skydrift.exe ./cmd/skydrift
+~~~
+
+Distribute `skydrift.exe` on its own. It uses Windows UI Automation,
+SAPI and WinMM. Video also requires Windows Media Foundation.
+
+Build the gateway on the Linux GPU host or cross-compile it for the target
+architecture with `GOOS=linux` and `GOARCH=amd64` or `GOARCH=arm64`.
+
+~~~bash
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gateway ./cmd/gateway
+~~~
 
 ## Inference host
 
-Use a Linux host with an NVIDIA GPU, CUDA-enabled PyTorch, Transformers with
-Qwen3-Omni support, and a local Qwen3-Omni-30B-A3B-Instruct checkpoint.
-Activate the Python environment and run these commands from the repository root.
+Use a CUDA GPU, CUDA-enabled PyTorch, Transformers with Qwen3-Omni support
+and a local Qwen3-Omni-30B-A3B-Instruct checkpoint. Run the worker from
+the repository root in the model environment.
 
 ~~~bash
-python -m pip install numpy pillow fastapi 'uvicorn[standard]' av
+python -m pip install numpy pillow fastapi uvicorn av
 export OMNI_MODEL=/path/to/Qwen3-Omni-30B-A3B-Instruct
 python deploy/omni.py
 ~~~
 
-Keep the service bound to `127.0.0.1:18934`. Configure SSH key access from
-Windows to a trusted host. The client opens a tunnel using the SSH alias
-`skydrift-host` by default. Define this alias in your SSH configuration or
-pass `--host HOST` to either client.
+Keep the worker on loopback port 18934. In a second terminal start the
+gateway. Set the variables to the two trusted peers' Tailscale IPv4 addresses.
+
+~~~bash
+./bin/gateway --ip "$GATEWAY_IP" --peer "$DESKTOP_IP"
+~~~
+
+Both binaries default to loopback. Remote use requires direct UDP connectivity
+between the peers, including KCP signaling on port 18935 and dynamic WebRTC
+ports. Use a trusted private network with access restricted to these peers.
+The signaling channel relies on the underlying network for authentication.
 
 ## Windows client
 
-Install uv, Python 3.12 or later and OpenSSH. Close sensitive windows and
-run the preview from the repository root. It converts your goal to speech,
-sends the observation to the host and prints the first proposed action
-without controlling the desktop.
+Set the corresponding PowerShell environment variables. Close sensitive
+windows before starting. Preview sends audio, a screenshot and UI metadata
+to the model and prints its first proposed action without sending input.
 
 ~~~powershell
-uv run general/desktop.py --goal "Open Notepad"
+$network = @('--ip', $env:DESKTOP_IP, '--peer', $env:GATEWAY_IP)
+.\bin\skydrift.exe @network --goal "Open Notepad"
 ~~~
 
-For live input, open a blank document and focus it during the countdown.
+To enable input, open a blank document and focus it during the countdown.
 
 ~~~powershell
-uv run general/desktop.py --live --delay 5 --goal "Type Hello in this document"
+.\bin\skydrift.exe @network --live --delay 5 --goal "Type Hello in this document"
 ~~~
 
-Press Esc or move the pointer to interrupt. Stopping the client leaves
-previous actions in place. Verify the result in the application.
-
-For continuous voice control, run the following on an isolated desktop.
-Nearby speech can trigger actions without a wake word.
+For a continuous voice session, use an isolated desktop and headphones.
 
 ~~~powershell
-uv run general/realtime.py --session work --live --video --microphone --speak
+.\bin\skydrift.exe @network --session work --live --video --microphone --speak
 ~~~
 
-See [Desktop sessions](general/SESSIONS.md) for pause, resume, memory and
-the JSONL event interface. Screenshots, audio and traces can remain in
-`bin/`. Session state is plaintext under `%LOCALAPPDATA%\SkyDrift\sessions`.
-Keep these files private.
+Press Esc or move the pointer to interrupt input. Verify the outcome in the
+application. Stopping the client leaves previous actions in place. Nearby
+speech can trigger actions. Video shares the entire display until you close
+the session. Read [Desktop sessions](docs/SESSIONS.md) for storage, resume
+and JSONL controls.
 
-## Go services
+## Other commands
 
-The Go tools are independent of the Python desktop client. Use
-`go run ./cmd/server -h` for the local event server and `go run ./cmd/voice -h`
-for the voice client and gateway. The separate ASR and planner services use
+`cmd/server` provides local event replay. `cmd/voice` provides the separate
+PCM-to-notes and Paint protocols. Its optional ASR and planner workers use
 `deploy/run-asr.sh` and `deploy/planner.py`. Set `OMNI_ROOT` to the SGLang-Omni
-installation and `ASR_MODEL` and `PLANNER_MODEL` to the local model directories.
+installation and `ASR_MODEL` and `PLANNER_MODEL` to their model directories.
 
-## Tests
+## Windows tests
 
-Run on Windows with Go 1.26.2 or later and uv. These checks require no model
-server or live desktop input.
+Compile each package to a stable path before running it. Tests use local
+network sockets, synthetic frames and audio, and an in-memory speech stream.
+Normal tests require no GPU, microphone or desktop input.
 
 ~~~powershell
-go test ./...
-uv run --with pywin32 --with pillow --with comtypes python general/test_desktop.py
+$packages = go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...
+if ($LASTEXITCODE) { throw 'go list failed' }
+foreach ($package in $packages) {
+    $exe = Join-Path $PWD ("bin/tests/" + $package + ".test.exe")
+    go test -c -o $exe $package
+    if ($LASTEXITCODE) { throw "Build failed: $package" }
+    & $exe '-test.count=1' '-test.timeout=2m'
+    if ($LASTEXITCODE) { throw "Test failed: $package" }
+}
 ~~~

@@ -1,0 +1,447 @@
+package desktop
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type event struct {
+	Type     string `json:"type"`
+	ID       string `json:"event_id"`
+	RID      string `json:"response_id"`
+	Audio    []byte `json:"audio"`
+	Response struct {
+		Input string `json:"input"`
+		Reply string `json:"reply"`
+	} `json:"response"`
+}
+
+type response struct {
+	ID        string           `json:"id"`
+	Request   string           `json:"request_id"`
+	Status    string           `json:"status"`
+	Mode      string           `json:"reply"`
+	Output    []map[string]any `json:"output"`
+	Steps     int              `json:"steps"`
+	Reason    string           `json:"reason,omitempty"`
+	delivered bool
+	hash      [32]byte
+	stop      context.CancelFunc
+	finished  chan struct{}
+}
+
+type result struct {
+	id, status string
+	action     string
+	err        error
+}
+
+type message = map[string]any
+type session struct {
+	ctx               context.Context
+	opt               Options
+	mic, audio, speak bool
+	emit              func(string, message)
+	blocks, render    chan []byte
+	done              chan result
+	active, latest    *response
+	past              []*response
+	frozen, busy      atomic.Bool
+	version           atomic.Uint64
+	voices            chan voiceResult
+	stopSpeech        context.CancelFunc
+	playback          sync.Mutex
+}
+
+func (s *session) say(r *response, phase, text string) {
+	s.emit("response.output_text.done", message{"response_id": r.ID, "request_id": r.Request, "phase": phase, "text": text})
+	if !s.speak {
+		return
+	}
+	if s.stopSpeech != nil {
+		s.stopSpeech()
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.stopSpeech = cancel
+	go func() {
+		s.playback.Lock()
+		defer s.playback.Unlock()
+		data, err := synth(text)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			s.emit("output_audio_buffer.started", message{"response_id": r.ID})
+			err = play(ctx, data, s.render)
+			kind := "output_audio_buffer.stopped"
+			if ctx.Err() != nil {
+				kind = "output_audio_buffer.cleared"
+			}
+			s.emit(kind, message{"response_id": r.ID})
+		}
+		if err != nil && ctx.Err() == nil {
+			s.emit("error", message{"message": err.Error()})
+		}
+	}()
+}
+
+func (s *session) finish(status, reason string) {
+	r := s.active
+	if r == nil {
+		return
+	}
+	r.stop()
+	<-r.finished
+	s.active = nil
+	r.Status = status
+	r.Reason = reason
+	text := "Task " + status
+	r.Output = []message{{"content": []message{{"type": "output_text", "text": text}}}}
+	if (r.Mode == "immediate" || r.Mode == "async") && reason != "barge_in" && reason != "replaced" && reason != "disconnected" {
+		s.say(r, "result", text)
+	}
+	s.emit("response.done", message{"response": r})
+}
+
+func (s *session) handle(e event) error {
+	if len(e.ID) == 0 || len(e.ID) > 128 {
+		return errors.New("expected event_id")
+	}
+	if e.Type == "input_audio_buffer.append" {
+		if !s.audio || len(e.Audio) == 0 || len(e.Audio)%640 != 0 || len(e.Audio) > 32000 || cap(s.blocks)-len(s.blocks) < len(e.Audio)/320 {
+			return errors.New("invalid audio input or buffer full")
+		}
+		for i := 0; i < len(e.Audio); i += 320 {
+			s.blocks <- e.Audio[i : i+320]
+		}
+		return nil
+	}
+	data, _ := json.Marshal(e)
+	hash := sha256.Sum256(data)
+	var r *response
+	for _, old := range s.past {
+		if old.Request == e.ID {
+			if old.hash != hash {
+				return errors.New("event_id reused")
+			}
+			s.emit("response.snapshot", message{"response": old, "request_id": e.ID})
+			return nil
+		}
+		if old.ID == e.RID {
+			r = old
+		}
+	}
+	switch e.Type {
+	case "response.create", "response.replace", "response.resume":
+		resume := e.Type == "response.resume"
+		replace := e.Type == "response.replace"
+		if replace && (s.active == nil || s.active != r) || !replace && s.active != nil {
+			return errors.New("active response mismatch")
+		}
+		if resume && (e.Response.Input != "" || e.RID != "" && (r == nil || r != s.latest)) {
+			return errors.New("invalid resume")
+		}
+		if !resume && len(e.Audio) == 0 && (strings.TrimSpace(e.Response.Input) == "" || len([]rune(e.Response.Input)) > 2000 || strings.ContainsRune(e.Response.Input, 0)) {
+			return errors.New("invalid input")
+		}
+		mode := e.Response.Reply
+		switch mode {
+		case "":
+			mode = "immediate"
+		case "async", "immediate", "silent", "deferred":
+		default:
+			return errors.New("unknown reply mode")
+		}
+		if replace {
+			s.finish("cancelled", "replaced")
+		}
+		ctx, stop := context.WithCancel(s.ctx)
+		r = &response{ID: "resp_" + rand.Text(), Request: e.ID, Status: "in_progress", Mode: mode, stop: stop, finished: make(chan struct{}), hash: hash, Output: []message{}}
+		s.past = append(s.past, r)
+		if len(s.past) > 128 {
+			s.past = s.past[1:]
+		}
+		s.active = r
+		s.latest = r
+		s.emit("response.created", message{"response": r, "request_id": e.ID})
+		if mode == "async" {
+			s.say(r, "acknowledgement", "Task received")
+		}
+		opt := s.opt
+		opt.Goal = e.Response.Input
+		opt.Audio = e.Audio
+		opt.Resume = resume
+		opt.freeze = &s.frozen
+		opt.Progress = func(raw string) {
+			select {
+			case s.done <- result{id: r.ID, status: "progress", action: raw}:
+			case <-ctx.Done():
+			}
+		}
+		go func() {
+			status, err := opt.Run(ctx)
+			close(r.finished)
+			select {
+			case s.done <- result{id: r.ID, status: status, err: err}:
+			case <-ctx.Done():
+			}
+		}()
+	case "response.get", "response.reply", "response.pause", "response.cancel":
+		if r == nil {
+			return errors.New("unknown response")
+		}
+		if e.Type == "response.get" {
+			s.emit("response.snapshot", message{"response": r, "request_id": e.ID})
+			return nil
+		}
+		if e.Type == "response.reply" {
+			if r.Status == "in_progress" || r.Mode != "deferred" || r.delivered {
+				return errors.New("no deferred result")
+			}
+			r.delivered = true
+			s.say(r, "result", "Task "+r.Status)
+			return nil
+		}
+		if r != s.active {
+			return errors.New("response no longer active")
+		}
+		if e.Type == "response.pause" {
+			s.finish("paused", "paused")
+		} else {
+			s.finish("cancelled", "cancelled")
+			return s.opt.Control("cancel")
+		}
+	default:
+		return errors.New("unknown event type")
+	}
+	return nil
+}
+
+func (s *session) listen() {
+	var proc processor
+	var d detector
+	version := &s.version
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case data := <-s.blocks:
+			var raw, ref [160]int16
+			var render []byte
+			select {
+			case render = <-s.render:
+			default:
+			}
+			for i := range raw {
+				raw[i] = int16(binary.LittleEndian.Uint16(data[i*2:]))
+				if len(render) != 0 {
+					ref[i] = int16(binary.LittleEndian.Uint16(render[i*2:]))
+				}
+			}
+			clean, voice := proc.block(raw[:], ref[:])
+			if !s.mic {
+				clean = data
+				voice = false
+				var power float64
+				for _, v := range raw {
+					power += float64(v) * float64(v)
+				}
+				voice = power > 160*180*180
+			}
+			start, pcm, discard := d.feed(clean, voice)
+			if start {
+				version.Add(1)
+				s.frozen.Store(true)
+				select {
+				case s.done <- result{status: "speech"}:
+				case <-s.ctx.Done():
+					return
+				}
+			}
+			if pcm == nil {
+				continue
+			}
+			if discard {
+				s.frozen.Store(false)
+				s.emit("input_audio_buffer.discarded", message{})
+				continue
+			}
+			s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32})
+			id := version.Load()
+			go func() {
+				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+				defer cancel()
+				ch, err := s.opt.Network.Connect(ctx)
+				intent := ""
+				if err == nil {
+					defer ch.Close()
+					intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load()})
+				}
+				if version.Load() != id {
+					return
+				}
+				select {
+				case s.voices <- voiceResult{intent, pcm, err, id}:
+				case <-s.ctx.Done():
+				}
+			}()
+		}
+	}
+}
+
+type voiceResult struct {
+	intent  string
+	pcm     []byte
+	err     error
+	version uint64
+}
+
+func (s *session) route(v voiceResult) error {
+	if v.version != s.version.Load() {
+		return nil
+	}
+	defer s.frozen.Store(false)
+	if v.err != nil {
+		s.finish("paused", "intent unavailable")
+		return v.err
+	}
+	s.emit("input_audio_buffer.committed", message{"intent": v.intent})
+	e := event{ID: rand.Text(), Type: "response.create"}
+	switch v.intent {
+	case "BACKCHANNEL", "IGNORE":
+		return nil
+	case "PAUSE":
+		s.finish("paused", "barge_in")
+	case "CANCEL":
+		s.finish("cancelled", "barge_in")
+		return s.opt.Control("cancel")
+	case "TASK":
+		s.finish("paused", "barge_in")
+		e.Audio = v.pcm
+		return s.handle(e)
+	case "RESUME":
+		if s.active == nil {
+			e.Type = "response.resume"
+			return s.handle(e)
+		}
+	default:
+		return errors.New("invalid intent")
+	}
+	return nil
+}
+
+func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.Reader, out io.Writer) error {
+	if !o.Live || !validName.MatchString(o.Session) || mic && audio || o.Start != "" {
+		return errors.New("realtime requires --live --session NAME and one input source")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if o.Video {
+		var err error
+		o.video, err = startVideo(ctx, o.Network)
+		if err != nil {
+			return err
+		}
+	}
+	s := session{ctx: ctx, opt: o, mic: mic, audio: audio, speak: speak, blocks: make(chan []byte, 200), done: make(chan result, 8), voices: make(chan voiceResult, 2)}
+	var mu sync.Mutex
+	seq := 0
+	enc := json.NewEncoder(out)
+	s.emit = func(kind string, m message) {
+		mu.Lock()
+		defer mu.Unlock()
+		seq++
+		m["type"] = kind
+		m["event_id"] = rand.Text()
+		m["sequence_number"] = seq
+		if enc.Encode(m) != nil {
+			cancel()
+		}
+	}
+	s.emit("session.created", message{"session": o.Session})
+	defer func() { cancel(); s.finish("paused", "disconnected") }()
+	input := make(chan []byte)
+	closed := make(chan error, 2)
+	go func() {
+		sc := bufio.NewScanner(in)
+		sc.Buffer(nil, 128<<10)
+		for sc.Scan() {
+			select {
+			case input <- []byte(sc.Text()):
+			case <-ctx.Done():
+				return
+			}
+		}
+		closed <- sc.Err()
+	}()
+	if mic {
+		s.render = make(chan []byte, 24)
+		go func() { closed <- record(ctx, s.blocks) }()
+	}
+	if o.Video {
+		go func() {
+			select {
+			case err := <-o.video.fail:
+				closed <- err
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if audio || mic {
+		go s.listen()
+	}
+	for {
+		var err error
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err = <-closed:
+			return err
+		case line := <-input:
+			var e event
+			if err = json.Unmarshal(line, &e); err == nil {
+				if e.Type != "input_audio_buffer.append" && e.Audio != nil {
+					err = errors.New("unexpected audio")
+				} else {
+					err = s.handle(e)
+				}
+			}
+		case v := <-s.voices:
+			err = s.route(v)
+		case res := <-s.done:
+			if res.status == "speech" {
+				if s.stopSpeech != nil {
+					s.stopSpeech()
+				}
+				s.emit("input_audio_buffer.speech_started", message{"soft_frozen": s.active != nil})
+			} else if s.active != nil && res.id == s.active.ID {
+				switch {
+				case res.status == "progress":
+					s.active.Steps++
+					s.emit("response.progress", message{"response_id": res.id, "action": res.action})
+				case res.err != nil:
+					s.finish("paused", res.err.Error())
+				case res.status == "model_done":
+					s.finish("completed", "model_done")
+				default:
+					s.finish("incomplete", res.status)
+				}
+			}
+		}
+		s.busy.Store(s.active != nil)
+		if err != nil {
+			s.emit("error", message{"message": fmt.Sprint(err)})
+		}
+	}
+}

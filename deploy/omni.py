@@ -23,7 +23,7 @@ from transformers import (
     StoppingCriteria,
     StoppingCriteriaList,
 )
-from video_stream import recent, upload
+from video_stream import decode_pair
 
 path = os.getenv("OMNI_MODEL", "omni")
 processor = Qwen3OmniMoeProcessor.from_pretrained(path, local_files_only=True)
@@ -49,7 +49,6 @@ if os.getenv("OMNI_CUDA_GRAPH", "0") == "1":
 
 
 api = FastAPI()
-api.websocket("/stream/{stream_id}")(upload)
 gpu = Lock()
 actions = {
     processor.tokenizer.convert_tokens_to_ids(s): s for s in ("OPEN", "STAR", "DONE")
@@ -73,6 +72,7 @@ class VisualTurn(Observation):
 class VideoTurn(VisualTurn):
     stream_id: str = Field(pattern="^[a-f0-9]{32}$")
     after_ns: int = Field(gt=0)
+    units: list[str] = Field(min_length=2, max_length=32)
     frame: str = ""
 
 
@@ -335,8 +335,8 @@ def classify(obs: Observation):
     try:
         pcm = np.frombuffer(base64.b64decode(obs.pcm, validate=True), dtype="<i2")
         if isinstance(obs, VideoTurn):
-            stamp, frames = recent(obs.stream_id, obs.after_ns)
-            obs.frame = f"{obs.stream_id}:{stamp}"
+            frames = decode_pair(obs.units)
+            obs.frame = f"{obs.stream_id}:{obs.after_ns}"
             video_args = {
                 "videos": [np.stack(frames)],
                 "videos_kwargs": {
