@@ -1,7 +1,6 @@
-"""Single-token MoE & GQA Flash-Decode for Qwen3-Omni (BF16 or per-row W8A16 INT8)."""
+"""Fused MoE prefill/decode & GQA Flash-Decode for Qwen3-Omni (BF16 or W8A16 INT8)."""
 
 import torch
-import torch.nn.functional as F
 import triton
 import triton.language as tl
 from transformers import StaticCache
@@ -93,18 +92,365 @@ def _quantize_rows(weight):
     return q, scale.to(torch.bfloat16).contiguous()
 
 
+@triton.jit
+def _build_moe_blocks(
+    counts,
+    offsets,
+    block_offsets,
+    block_expert,
+    block_start,
+    block_len,
+    BLOCK_M: tl.constexpr,
+):
+    e = tl.program_id(0)
+    c = tl.load(counts + e)
+    if c == 0:
+        return
+    start = tl.load(offsets + e)
+    b0 = tl.load(block_offsets + e)
+    nb = (c + BLOCK_M - 1) // BLOCK_M
+    for b in range(nb):
+        off = b * BLOCK_M
+        rem = c - off
+        ln = tl.minimum(BLOCK_M, rem)
+        tl.store(block_expert + b0 + b, e)
+        tl.store(block_start + b0 + b, start + off)
+        tl.store(block_len + b0 + b, ln)
+
+
+@triton.jit
+def _moe_grouped_gemm(
+    A,
+    B,
+    B_s,
+    C,
+    perm,
+    block_expert,
+    block_start,
+    block_len,
+    total_blocks_ptr,
+    N: tl.constexpr,
+    K_dim: tl.constexpr,
+    stride_am,
+    stride_ak,
+    stride_be,
+    stride_bn,
+    stride_bk,
+    stride_se,
+    stride_sn,
+    stride_cm,
+    stride_cn,
+    DIV_K: tl.constexpr,
+    IS_INT8: tl.constexpr,
+    MUL_W: tl.constexpr,
+    topk_weights,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    GROUP_M: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    num_pid_m = tl.load(total_blocks_ptr)
+    num_pid_n = tl.cdiv(N, BLOCK_N)
+    if pid >= num_pid_m * num_pid_n:
+        return
+    num_pid_in_group = GROUP_M * num_pid_n
+    group_id = pid // num_pid_in_group
+    first_pid_m = group_id * GROUP_M
+    group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)
+    pid_m = first_pid_m + (pid % group_size_m)
+    pid_n = (pid % num_pid_in_group) // group_size_m
+
+    e = tl.load(block_expert + pid_m).to(tl.int64)
+    bstart = tl.load(block_start + pid_m)
+    blen = tl.load(block_len + pid_m)
+
+    offs_m = tl.arange(0, BLOCK_M)
+    tmask = offs_m < blen
+    tok = tl.load(perm + bstart + offs_m, mask=tmask, other=0).to(tl.int64)
+
+    offs_bn = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)).to(tl.int64)
+    nmask = offs_bn < N
+    offs_k = tl.arange(0, BLOCK_K).to(tl.int64)
+
+    a_ptrs = A + (tok[:, None] // DIV_K) * stride_am + offs_k[None, :] * stride_ak
+    b_ptrs = (
+        B + e * stride_be + offs_bn[None, :] * stride_bn + offs_k[:, None] * stride_bk
+    )
+
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    for k in range(tl.cdiv(K_dim, BLOCK_K)):
+        kmask = offs_k < (K_dim - k * BLOCK_K)
+        a = tl.load(a_ptrs, mask=tmask[:, None] & kmask[None, :], other=0.0)
+        if IS_INT8:
+            b = tl.load(b_ptrs, mask=kmask[:, None] & nmask[None, :], other=0).to(
+                tl.bfloat16
+            )
+        else:
+            b = tl.load(b_ptrs, mask=kmask[:, None] & nmask[None, :], other=0.0)
+        acc = tl.dot(a, b, acc)
+        a_ptrs += BLOCK_K * stride_ak
+        b_ptrs += BLOCK_K * stride_bk
+
+    if IS_INT8:
+        sc = tl.load(
+            B_s + e * stride_se + offs_bn * stride_sn, mask=nmask, other=0.0
+        ).to(tl.float32)
+        acc = acc * sc[None, :]
+    if MUL_W:
+        w = tl.load(topk_weights + tok, mask=tmask, other=0.0).to(tl.float32)
+        acc = acc * w[:, None]
+
+    c_ptrs = C + tok[:, None] * stride_cm + offs_bn[None, :] * stride_cn
+    tl.store(c_ptrs, acc.to(tl.bfloat16), mask=tmask[:, None] & nmask[None, :])
+
+
+def _grouped_moe(x, ids, scores, w_gu, s_gu, w_dn, s_dn, act_fn, is_int8):
+    t_len = x.size(0)
+    if t_len == 0:
+        return x.clone()
+    num_experts, n_gu, h_dim = w_gu.shape
+    i_dim = n_gu // 2
+    top_k = ids.size(1)
+    m_total = t_len * top_k
+    bm, bn, bk = 32, 64, 64
+
+    flat_e = ids.reshape(-1)
+    sorted_e, perm = torch.sort(flat_e)
+    counts = torch.bincount(sorted_e, minlength=num_experts).to(torch.int32)
+    offsets = torch.zeros(num_experts, dtype=torch.int32, device=x.device)
+    offsets[1:] = counts[:-1].cumsum(0)
+    nblocks = (counts + bm - 1) // bm
+    boff = torch.zeros(num_experts + 1, dtype=torch.int32, device=x.device)
+    boff[1:] = nblocks.cumsum(0)
+    total_blocks_ptr = boff[num_experts:]
+    # Exact upper bound on total blocks avoids a GPU-to-CPU synchronization per layer.
+    max_blocks = (m_total + bm - 1) // bm + num_experts
+
+    block_expert = torch.empty(max_blocks, dtype=torch.int32, device=x.device)
+    block_start = torch.empty(max_blocks, dtype=torch.int32, device=x.device)
+    block_len = torch.empty(max_blocks, dtype=torch.int32, device=x.device)
+    _build_moe_blocks[(num_experts,)](
+        counts,
+        offsets,
+        boff,
+        block_expert,
+        block_start,
+        block_len,
+        BLOCK_M=bm,
+    )
+
+    inter = x.new_empty((m_total, n_gu))
+    grid1 = (max_blocks * triton.cdiv(n_gu, bn),)
+    _moe_grouped_gemm[grid1](
+        x,
+        w_gu,
+        s_gu,
+        inter,
+        perm,
+        block_expert,
+        block_start,
+        block_len,
+        total_blocks_ptr,
+        n_gu,
+        h_dim,
+        x.stride(0),
+        x.stride(1),
+        w_gu.stride(0),
+        w_gu.stride(1),
+        w_gu.stride(2),
+        s_gu.stride(0),
+        s_gu.stride(1),
+        inter.stride(0),
+        inter.stride(1),
+        top_k,
+        is_int8,
+        False,
+        scores,
+        bm,
+        bn,
+        bk,
+        8,
+        num_warps=4,
+        num_stages=3,
+    )
+    gate, up = inter.chunk(2, dim=-1)
+    hidden = (act_fn(gate) * up).contiguous()
+    out_k = x.new_empty((m_total, h_dim))
+    flat_scores = scores.reshape(-1).contiguous()
+    grid2 = (max_blocks * triton.cdiv(h_dim, bn),)
+    _moe_grouped_gemm[grid2](
+        hidden,
+        w_dn,
+        s_dn,
+        out_k,
+        perm,
+        block_expert,
+        block_start,
+        block_len,
+        total_blocks_ptr,
+        h_dim,
+        i_dim,
+        hidden.stride(0),
+        hidden.stride(1),
+        w_dn.stride(0),
+        w_dn.stride(1),
+        w_dn.stride(2),
+        s_dn.stride(0),
+        s_dn.stride(1),
+        out_k.stride(0),
+        out_k.stride(1),
+        1,
+        is_int8,
+        True,
+        flat_scores,
+        bm,
+        bn,
+        bk,
+        8,
+        num_warps=4,
+        num_stages=3,
+    )
+    return out_k.view(t_len, top_k, h_dim).sum(dim=1)
+
+
+@triton.jit
+def _fused_gate_up_silu_bf16(
+    x,
+    w_gu,
+    experts,
+    hidden_out,
+    I_dim: tl.constexpr,
+    H_dim: tl.constexpr,
+    BM: tl.constexpr,
+    BK: tl.constexpr,
+):
+    slot = tl.program_id(1)
+    expert = tl.load(experts + slot).to(tl.int64)
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    w_base = w_gu + expert * (2 * I_dim) * H_dim
+    g_base = w_base + rows[:, None] * H_dim
+    u_base = w_base + (rows[:, None] + I_dim) * H_dim
+    acc_g = tl.zeros((BM,), dtype=tl.float32)
+    acc_u = tl.zeros((BM,), dtype=tl.float32)
+    for k0 in tl.static_range(0, H_dim, BK):
+        cols = k0 + tl.arange(0, BK)
+        mask = cols < H_dim
+        v = tl.load(x + cols, mask=mask, other=0.0).to(tl.float32)
+        wg = tl.load(g_base + cols[None, :], mask=mask[None, :], other=0.0).to(
+            tl.float32
+        )
+        wu = tl.load(u_base + cols[None, :], mask=mask[None, :], other=0.0).to(
+            tl.float32
+        )
+        acc_g += tl.sum(wg * v[None, :], axis=1)
+        acc_u += tl.sum(wu * v[None, :], axis=1)
+    silu_g = acc_g * tl.sigmoid(acc_g)
+    tl.store(hidden_out + slot * I_dim + rows, (silu_g * acc_u).to(tl.bfloat16))
+
+
+@triton.jit
+def _fused_down_reduce_bf16(
+    hidden,
+    w_dn,
+    experts,
+    scores,
+    out,
+    H_dim: tl.constexpr,
+    I_dim: tl.constexpr,
+    TOP_K: tl.constexpr,
+    BM: tl.constexpr,
+    BK: tl.constexpr,
+):
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    total = tl.zeros((BM,), dtype=tl.float32)
+    for slot in tl.static_range(0, TOP_K):
+        expert = tl.load(experts + slot).to(tl.int64)
+        sc = tl.load(scores + slot).to(tl.float32)
+        w_base = w_dn + expert * H_dim * I_dim + rows[:, None] * I_dim
+        h_base = hidden + slot * I_dim
+        acc = tl.zeros((BM,), dtype=tl.float32)
+        for k0 in tl.static_range(0, I_dim, BK):
+            cols = k0 + tl.arange(0, BK)
+            mask = cols < I_dim
+            v = tl.load(h_base + cols, mask=mask, other=0.0).to(tl.float32)
+            w = tl.load(w_base + cols[None, :], mask=mask[None, :], other=0.0).to(
+                tl.float32
+            )
+            acc += tl.sum(w * v[None, :], axis=1)
+        total += acc * sc
+    tl.store(out + rows, total.to(tl.bfloat16))
+
+
 def _install_bf16(model):
+    device = next(model.parameters()).device
+    dummy_scale = torch.empty((1, 1), device=device, dtype=torch.bfloat16)
+    first_exp = model.layers[0].mlp.experts
+    n_gu, h_dim = first_exp.gate_up_proj.shape[1], first_exp.gate_up_proj.shape[2]
+    i_dim = n_gu // 2
+    use_fused_silu = (
+        i_dim % 8 == 0
+        and h_dim % 8 == 0
+        and getattr(model.config, "hidden_act", "") == "silu"
+    )
     for layer in model.layers:
         experts = layer.mlp.experts
-        original = experts.forward
 
-        def forward(x, ids, scores, original=original, experts=experts):
-            if x.size(0) != 1:
-                return original(x, ids, scores)
-            gate, up = project(x, experts.gate_up_proj, ids, True).chunk(2, -1)
-            hidden = experts.act_fn(gate) * up
-            down = project(hidden, experts.down_proj, ids, False)
-            return (down * scores.view(-1, 1)).sum(dim=0, keepdim=True)
+        def forward(
+            x,
+            ids,
+            scores,
+            experts=experts,
+            dummy=dummy_scale,
+            fused=use_fused_silu,
+            i_dim=i_dim,
+            h_dim=h_dim,
+        ):
+            if x.size(0) == 1:
+                if fused:
+                    top_k = ids.numel()
+                    hid = x.new_empty((top_k, i_dim))
+                    out = x.new_empty((1, h_dim))
+                    _fused_gate_up_silu_bf16[(i_dim // 8, top_k)](
+                        x,
+                        experts.gate_up_proj,
+                        ids,
+                        hid,
+                        i_dim,
+                        h_dim,
+                        8,
+                        512,
+                        num_warps=8,
+                    )
+                    _fused_down_reduce_bf16[(h_dim // 8,)](
+                        hid,
+                        experts.down_proj,
+                        ids,
+                        scores.reshape(-1),
+                        out,
+                        h_dim,
+                        i_dim,
+                        top_k,
+                        8,
+                        256,
+                        num_warps=8,
+                    )
+                    return out
+                gate, up = project(x, experts.gate_up_proj, ids, True).chunk(2, -1)
+                hidden = experts.act_fn(gate) * up
+                down = project(hidden, experts.down_proj, ids, False)
+                return (down * scores.view(-1, 1)).sum(dim=0, keepdim=True)
+            return _grouped_moe(
+                x,
+                ids,
+                scores,
+                experts.gate_up_proj,
+                dummy,
+                experts.down_proj,
+                dummy,
+                experts.act_fn,
+                False,
+            )
 
         experts.forward = forward
 
@@ -129,25 +475,17 @@ def _install_int8(model):
                 hidden = experts.act_fn(gate) * up
                 down = project_int8(hidden, experts.q_dn, experts.s_dn, ids, False)
                 return (down * scores.view(-1, 1)).sum(dim=0, keepdim=True)
-            final = torch.zeros_like(x)
-            with torch.no_grad():
-                mask = F.one_hot(ids, num_classes=experts.num_experts + 1).permute(
-                    2, 1, 0
-                )
-                hits = torch.greater(mask.sum(dim=(-1, -2)), 0).nonzero()
-            for entry in hits:
-                e = entry[0]
-                if e == experts.num_experts:
-                    continue
-                pos, tok = torch.where(mask[e])
-                state = x[tok]
-                w_gu = experts.q_gu[e].to(x.dtype) * experts.s_gu[e].unsqueeze(-1)
-                gate, up = F.linear(state, w_gu).chunk(2, dim=-1)
-                hidden = experts.act_fn(gate) * up
-                w_dn = experts.q_dn[e].to(x.dtype) * experts.s_dn[e].unsqueeze(-1)
-                out = F.linear(hidden, w_dn) * scores[tok, pos, None]
-                final.index_add_(0, tok, out.to(final.dtype))
-            return final
+            return _grouped_moe(
+                x,
+                ids,
+                scores,
+                experts.q_gu,
+                experts.s_gu,
+                experts.q_dn,
+                experts.s_dn,
+                experts.act_fn,
+                True,
+            )
 
         experts.forward = forward
     torch.cuda.empty_cache()
@@ -402,9 +740,9 @@ class GreedyGraph:
         self.token.copy_(self.model.lm_head(hidden).argmax(-1))
         self.pos.add_(1)
 
-    def start(self, cache, first, positions):
-        n = cache.get_seq_length()
-        if n + 256 > self.capacity:
+    def start(self, cache, first, positions, max_new_tokens=256):
+        n = int(cache.get_seq_length())
+        if n + max_new_tokens > self.capacity:
             raise ValueError("Prompt exceeds graph capacity")
         for src, dst in zip(cache.layers, self.cache.layers, strict=True):
             dst.keys[:, :, :n].copy_(src.keys)
@@ -413,19 +751,20 @@ class GreedyGraph:
         self.pos.copy_(positions[..., -1:] + 1)
         self.token.copy_(first)
 
-    def decode(self, cache, first, positions, stop, eos):
-        self.start(cache, first, positions)
+    def decode(self, cache, first, positions, stop, eos, max_new_tokens=256):
+        self.start(cache, first, positions, max_new_tokens=max_new_tokens)
         ids = []
-        for i in range(256):
+        last_step = max_new_tokens - 1
+        for i in range(max_new_tokens):
             # Queue one speculative step behind the copy. CPU JSON parsing
             # overlaps GPU execution, but only verified tokens are returned.
             self.host.copy_(self.token, non_blocking=True)
             self.copied.record()
-            if i < 255:
+            if i < last_step:
                 self.graph.replay()
             self.copied.synchronize()
             token = self.host.item()
             ids.append(token)
-            if token == eos or stop.check(ids) or i == 255:
+            if token == eos or (stop is not None and stop.check(ids)) or i == last_step:
                 break
         return torch.tensor([ids], device=first.device)
