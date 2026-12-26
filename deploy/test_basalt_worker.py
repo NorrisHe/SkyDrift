@@ -1,0 +1,166 @@
+"""Exercise draft isolation without a GPU or network."""
+
+import asyncio
+import unittest
+from hashlib import sha256
+from unittest.mock import AsyncMock, patch
+
+import basalt_worker as worker
+import numpy as np
+
+
+class DraftTests(unittest.IsolatedAsyncioTestCase):
+    def test_confirmation_detects_screen_changes(self):
+        a = worker.VideoTurn(
+            pcm="AAA=", instruction="ui", stream_id="a" * 32, units=["a", "b"], stamp=10
+        )
+        pixels = np.zeros((384, 640, 3), dtype=np.uint8)
+        with patch.object(worker, "decode_pair", return_value=[pixels]):
+            previous = worker.image_digest(worker.picture(a))
+            self.assertEqual(previous, worker.image_digest(worker.picture(a)))
+            pixels[40:80, 80:120] = 255
+            self.assertNotEqual(previous, worker.image_digest(worker.picture(a)))
+
+    async def test_step_confirmation(self):
+        a = worker.VideoTurn(
+            pcm="AAA=",
+            instruction="ui",
+            stream_id="a" * 32,
+            units=["a", "b"],
+            stamp=10,
+            step_id="step",
+            ahead=True,
+        )
+        image = {"image_url": {"url": "screen"}}
+        for change in (
+            "match",
+            "stamp",
+            "pcm",
+            "instruction",
+            "goal",
+            "pixels",
+            "expired",
+        ):
+            with (
+                self.subTest(change=change),
+                patch.object(
+                    worker,
+                    "generate",
+                    AsyncMock(side_effect=["candidate", "fresh", "again"]),
+                ),
+            ):
+                self.assertEqual(await worker.pipeline(a, "goal", image), "QUEUED")
+                await asyncio.sleep(0)
+                self.assertEqual(await worker.pipeline(a, "goal", image), "SKIP")
+                updates = {"ahead": False, "stamp": 11}
+                if change == "expired":
+                    key = (a.stream_id, a.step_id)
+                    worker.expire_step(key, worker.steps[key][1])
+                if change in ("stamp", "pcm", "instruction"):
+                    updates[change] = {
+                        "stamp": 10,
+                        "pcm": "AQE=",
+                        "instruction": "changed",
+                    }[change]
+                b = a.model_copy(update=updates)
+                result = await worker.pipeline(
+                    b,
+                    "changed" if change == "goal" else "goal",
+                    {"image_url": {"url": "changed"}} if change == "pixels" else image,
+                )
+                self.assertEqual(result, "candidate" if change == "match" else "fresh")
+                self.assertFalse(worker.steps)
+                self.assertNotEqual(
+                    await worker.pipeline(b, "goal", image), "candidate"
+                )
+
+    async def test_reuse_requires_exact_context(self):
+        a = worker.VideoTurn(
+            pcm="AAA=",
+            instruction="ui",
+            stream_id="a" * 32,
+            units=["a", "b"],
+            pin_ns=10,
+            stamp=10,
+        )
+        digest = sha256(b"image").digest()
+        key = (a.stream_id, 10, digest, "ui", "goal")
+        pcm = sha256(a.raw()).digest()
+        with (
+            patch.object(
+                worker, "picture", return_value={"image_url": {"url": "image"}}
+            ),
+            patch.object(worker, "transcript", AsyncMock(return_value="goal")),
+            patch.object(worker, "generate", AsyncMock(return_value="fresh")),
+        ):
+            for field in range(len(key)):
+                changed = list(key)
+                changed[field] = "different"
+                worker.drafts[pcm] = (
+                    tuple(changed),
+                    asyncio.create_task(asyncio.sleep(0, result="stale")),
+                    "partial",
+                )
+                self.assertEqual(await worker.action(a), "fresh")
+            worker.drafts[pcm] = (
+                key,
+                asyncio.create_task(asyncio.sleep(0, result="hit")),
+                "partial",
+            )
+            self.assertEqual(
+                await worker.action(a.model_copy(update={"pin_ns": 0})), "fresh"
+            )
+            self.assertEqual(await worker.action(a), "hit")
+            self.assertEqual(await worker.action(a), "fresh")
+
+    async def test_corrected_transcript_replaces_draft(self):
+        s = worker.Speech()
+        s.context = ("test", 1, "ui")
+        worker.frames["test"] = (1, b"digest", {})
+        with patch.object(worker, "generate", AsyncMock(return_value="new")):
+            s.predict("old")
+            old = s.draft[1]
+            s.predict("corrected", final=True)
+            self.assertEqual(await s.draft[1], "new")
+            self.assertTrue(old.cancelled())
+            self.assertEqual(s.draft[0][-1], "corrected")
+        worker.frames.clear()
+
+    def test_endpoint_and_navigation(self):
+        self.assertEqual(worker.endpoint("pause"), 18)
+        self.assertEqual(worker.endpoint("click Next"), 26)
+        self.assertEqual(worker.endpoint("click Next and then"), 65)
+        self.assertEqual(worker.endpoint("send a note"), 40)
+        self.assertEqual(
+            worker.draft_text("Scroll down."), worker.draft_text("scroll down")
+        )
+        for text in (
+            "do not scroll down",
+            "scroll down 2",
+            "type Hello.",
+            "open A.txt",
+            "click Cancel",
+        ):
+            self.assertEqual(
+                worker.draft_text(text),
+                text if text != "click Cancel" else "click cancel",
+            )
+        self.assertTrue(worker.needs_final("Compose email to a at b.dot.org"))
+        self.assertEqual(worker.spoken_terms("email a at b dot org"), "email a@b.org")
+        self.assertEqual(
+            worker.spoken_terms("type literally a at b dot org"),
+            "type literally a at b dot org",
+        )
+
+    def test_grid(self):
+        lines = [
+            f'- button "{c}{y}" at ({x},{y})'
+            for y in range(4)
+            for x, c in enumerate("ABCDE")
+        ]
+        lines[2] = '- button "C0" [open n2] at (2,0)'
+        result = worker.compact("\n".join([*lines, "Status: active"]))
+        self.assertIn("C0=2[open n2]", result)
+        self.assertIn("E3=4", result)
+        self.assertTrue(result.endswith("Status: active"))
+        self.assertLess(len(result), len("\n".join(lines)))
