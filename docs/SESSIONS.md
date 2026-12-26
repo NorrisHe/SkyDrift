@@ -126,7 +126,7 @@ Selecting `--microphone` or `--audio-input` already starts realtime mode.
   two new frames. The GPU worker decodes the group and uses the latest pair.
 - `--microphone` captures mono speech at 16 kHz. Speech interrupts playback
   and freezes input until the model classifies the turn. Keep turns under
-  28 seconds and allow 650 ms of silence. There is no wake word or speaker
+  28 seconds and allow up to 650 ms of silence (400 ms default, 180–260 ms for short commands). There is no wake word or speaker
   verification. Nearby speech may trigger actions.
 - `--speak` uses Windows SAPI. The Go audio processor uses a playback
   reference, adaptive echo filtering, noise gating and gain control.
@@ -134,6 +134,8 @@ Selecting `--microphone` or `--audio-input` already starts realtime mode.
   Use headphones when testing voice interruptions.
 - `--audio-input` accepts `input_audio_buffer.append` events with a unique
   `event_id` and Base64 `audio`. Send 1 to 50 complete 20 ms blocks of
-  16 kHz mono PCM16LE per event, including trailing silence.
+  16 kHz mono PCM16LE per event. End each turn with one second of silence
+  within the 28-second limit. A stream that stops after at least 500 ms of
+  silence also ends the turn after 150 ms without another chunk.
 
 Closing stdin stops the session. Use Ctrl+C to interrupt a running client.

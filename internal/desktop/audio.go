@@ -108,13 +108,30 @@ func (p *processor) block(mic, render []int16, speaking bool) ([]byte, bool) {
 	return data, voiced
 }
 
+const (
+	micQuietBlocks  = 40 // 400 ms of silence before accepting a microphone turn
+	speculateBlocks = 8  // classify early, never execute before confirmation
+)
+
 type detector struct {
-	pre, turn []byte
-	votes     uint16
-	quiet     int
+	pre, turn  []byte
+	votes      uint16
+	quiet      int
+	speculated bool
 }
 
-func (d *detector) feed(data []byte, speech bool) (start bool, utterance []byte, discard bool) {
+// speculate returns a copy of the active utterance once trailing silence reaches
+// minQuiet blocks (e.g. 250 ms), allowing /intent and draft verification to run
+// while full VAD confirmation finishes.
+func (d *detector) speculate(minQuiet int) []byte {
+	if d.turn == nil || d.speculated || d.quiet < minQuiet || len(d.turn) < (22+minQuiet)*320 {
+		return nil
+	}
+	d.speculated = true
+	return append([]byte(nil), d.turn...)
+}
+
+func (d *detector) feed(data []byte, speech bool, quietBlocks int) (start bool, utterance []byte, discard bool) {
 	if d.turn == nil {
 		d.pre = append(d.pre, data...)
 		if len(d.pre) > 32*320 {
@@ -138,14 +155,28 @@ func (d *detector) feed(data []byte, speech bool) (start bool, utterance []byte,
 	d.turn = append(d.turn, data...)
 	if speech {
 		d.quiet = 0
+		d.speculated = false
 	} else {
 		d.quiet++
 	}
-	if d.quiet < 65 && data != nil && len(d.turn) < 2800*320 {
+	if d.quiet < quietBlocks && data != nil && len(d.turn) < 2800*320 {
 		return false, nil, false
 	}
 	utterance = d.turn
-	discard = d.quiet < 50 || len(utterance) < 72*320
+	discard = d.quiet < min(50, quietBlocks) || len(utterance) < (22+min(50, quietBlocks))*320
 	*d = detector{}
 	return false, utterance, discard
+}
+
+// Manual PCM input keeps its longer sentence boundary.
+func endpointBlocks(base, hint int) int {
+	if base == micQuietBlocks {
+		switch hint {
+		case -65:
+			return 65
+		case 18, 26, 40, 65:
+			return hint
+		}
+	}
+	return base
 }

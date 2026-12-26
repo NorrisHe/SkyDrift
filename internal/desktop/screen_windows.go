@@ -219,6 +219,14 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 	}
 	defer root.Release()
 	var text strings.Builder
+	var focused *w.IUIAutomationElement
+	if u.api.GetFocusedElement(&focused) >= 0 && focused != nil {
+		defer focused.Release()
+		var rect w.RECT
+		if name, ok := label(focused); ok && name != "" && len(name) < 160 && focused.Get_CurrentBoundingRectangle(&rect) >= 0 && rect.Right > rect.Left && rect.Bottom > rect.Top {
+			fmt.Fprintf(&text, "Focused control: %q\n", name)
+		}
+	}
 	deadline := time.Now().Add(150 * time.Millisecond)
 	var walk func(*w.IUIAutomationElement, int)
 	walk = func(el *w.IUIAutomationElement, depth int) {

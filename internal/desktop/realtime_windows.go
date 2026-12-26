@@ -241,7 +241,31 @@ func (s *session) handle(e event) error {
 func (s *session) listen() {
 	var proc processor
 	var d detector
+	quietBlocks := micQuietBlocks
+	if s.audio {
+		// Synthesized speech can pause for 900 ms between sentences.
+		quietBlocks = 100
+	}
 	version := &s.version
+	type specJob struct {
+		pcm    []byte
+		cancel context.CancelFunc
+		ch     chan voiceResult
+	}
+	var spec *specJob
+	var speech string
+	var offset int
+	var sending atomic.Bool
+	hint := new(atomic.Int32)
+	var preview *atomic.Pointer[string]
+	var pin int64
+	cancelSpec := func() {
+		if spec != nil {
+			spec.cancel()
+			spec = nil
+		}
+	}
+	defer cancelSpec()
 	for {
 		// Older PCM clients stop sending after exactly 500 ms of silence.
 		var idle <-chan time.Time
@@ -277,8 +301,32 @@ func (s *session) listen() {
 			}
 			voice = power > 160*180*180
 		}
-		start, pcm, discard := d.feed(clean, voice)
+		if voice && spec != nil {
+			// The old ASR stream may already have committed. Replay the
+			// accumulated utterance under a fresh ID on the next append.
+			speech, offset = rand.Text(), 0
+			hint = new(atomic.Int32)
+			cancelSpec()
+			if s.opt.control != nil {
+				go s.opt.control.warm(s.ctx)
+			}
+		}
+		start, pcm, discard := d.feed(clean, voice, endpointBlocks(quietBlocks, int(hint.Load())))
 		if start {
+			speech, offset = rand.Text(), 0
+			hint = new(atomic.Int32)
+			cancelSpec()
+			if s.opt.video != nil {
+				s.opt.video.pinSpeechStart()
+				s.opt.video.mu.Lock()
+				pin = s.opt.video.speechStartAt
+				s.opt.video.mu.Unlock()
+				preview = new(atomic.Pointer[string])
+				go func(dst *atomic.Pointer[string]) {
+					instruction := s.opt.previewInstruction()
+					dst.Store(&instruction)
+				}(preview)
+			}
 			version.Add(1)
 			s.frozen.Store(true)
 			select {
@@ -288,29 +336,102 @@ func (s *session) listen() {
 			}
 		}
 		if pcm == nil {
+			// Bound in-flight audio. Final PCM repairs missing or late chunks.
+			if s.opt.control != nil && len(d.turn)-offset >= 8000 && d.quiet < speculateBlocks && sending.CompareAndSwap(false, true) {
+				chunk := Turn{Adaptive: s.mic, Speech: speech, Active: s.busy.Load(), Partial: true, Offset: offset, PCM: append([]byte(nil), d.turn[offset:]...)}
+				if preview != nil {
+					if instruction := preview.Load(); instruction != nil && *instruction != "" {
+						chunk.Preview, chunk.PreviewStream, chunk.Pin = *instruction, s.opt.video.id, pin
+					}
+				}
+				target := hint
+				offset = len(d.turn)
+				go func() {
+					defer sending.Store(false)
+					ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+					defer cancel()
+					ack, err := s.opt.control.ask(ctx, chunk)
+					if err == nil && ack == "HOLD" {
+						target.CompareAndSwap(0, -65)
+					} else if ack == "OK" {
+						target.CompareAndSwap(-65, 0)
+					}
+				}()
+			}
+			if snap := d.speculate(speculateBlocks); snap != nil && s.opt.control != nil {
+				cancelSpec()
+				id := version.Load()
+				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+				ch := make(chan voiceResult, 1)
+				spec = &specJob{pcm: snap, cancel: cancel, ch: ch}
+				active := s.busy.Load()
+				target := hint
+				go func(pcmSnap []byte, id uint64, active bool, sid string) {
+					intent, err := s.opt.control.ask(ctx, Turn{Adaptive: s.mic, PCM: pcmSnap, Active: active, Speech: sid})
+					if s.mic && err == nil {
+						var code string
+						intent, code, _ = strings.Cut(intent, "|")
+						switch code {
+						case "18":
+							target.Store(18)
+						case "26":
+							target.Store(26)
+						case "40":
+							target.Store(40)
+						case "65":
+							target.Store(65)
+						}
+					}
+					cancel()
+					ch <- voiceResult{intent, pcmSnap, err, id}
+				}(snap, id, active, speech)
+			}
 			continue
 		}
 		if discard {
+			cancelSpec()
+			if s.opt.video != nil {
+				s.opt.video.clearSpeechPin()
+			}
 			s.frozen.Store(false)
 			s.emit("input_audio_buffer.discarded", message{})
 			continue
 		}
 		s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32})
 		id := version.Load()
+		sid := speech
+		readySpec := spec
+		spec = nil
 		go func() {
-			ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-			defer cancel()
-			ch, err := s.opt.Network.Connect(ctx)
-			intent := ""
-			if err == nil {
-				defer ch.Close()
-				intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load()})
+			var res voiceResult
+			if readySpec != nil {
+				select {
+				case res = <-readySpec.ch:
+				case <-s.ctx.Done():
+					return
+				}
+			} else {
+				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+				defer cancel()
+				var intent string
+				var err error
+				if s.opt.control != nil {
+					intent, err = s.opt.control.ask(ctx, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
+				} else {
+					ch, cerr := s.opt.Network.Connect(ctx)
+					err = cerr
+					if err == nil {
+						defer ch.Close()
+						intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
+					}
+				}
+				res = voiceResult{intent, pcm, err, id}
 			}
 			if version.Load() != id {
 				return
 			}
 			select {
-			case s.voices <- voiceResult{intent, pcm, err, id}:
+			case s.voices <- res:
 			case <-s.ctx.Done():
 			}
 		}()
@@ -329,6 +450,9 @@ func (s *session) route(v voiceResult) error {
 		return nil
 	}
 	defer s.frozen.Store(false)
+	if s.opt.video != nil && (v.err != nil || v.intent != "TASK") {
+		s.opt.video.clearSpeechPin()
+	}
 	if v.err != nil {
 		s.finish("paused", "intent unavailable")
 		return v.err
@@ -370,6 +494,13 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 		if err != nil {
 			return err
 		}
+	}
+	if o.Network.check() == nil {
+		o.control = newControlPool(o.Network)
+		defer o.control.close()
+		// Pre-warm 2 channels so /intent barge-in never blocks behind an active turn.
+		go o.control.warm(ctx)
+		go o.control.warm(ctx)
 	}
 	s := session{ctx: ctx, opt: o, mic: mic, audio: audio, speak: speak, blocks: make(chan []byte, 200), done: make(chan result, 8), voices: make(chan voiceResult, 2)}
 	var mu sync.Mutex

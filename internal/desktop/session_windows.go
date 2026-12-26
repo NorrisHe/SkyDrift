@@ -35,6 +35,7 @@ type checkpoint struct {
 
 type Options struct {
 	video                                          *videoSource
+	control                                        *controlPool
 	freeze                                         *atomic.Bool
 	Network                                        Network
 	Goal, PCM, Session, Start, Remember, ForgetKey string
