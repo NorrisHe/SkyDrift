@@ -14,6 +14,20 @@ import (
 	w "github.com/zzl/go-win32api/v2/win32"
 )
 
+func TestDelayedVideoAck(t *testing.T) {
+	v := videoSource{start: time.Now().Add(-2 * time.Second)}
+	if err := v.acknowledge(1, 2); err == nil {
+		t.Fatal("accepted mismatched acknowledgment")
+	}
+	if err := v.acknowledge(1, 1); err != nil || v.last.Load() >= 0 {
+		t.Fatal("late acknowledgment must invalidate input without ending the stream")
+	}
+	now := v.now()
+	if err := v.acknowledge(now, now); err != nil || v.last.Load() != now {
+		t.Fatal("fresh frame did not restore video")
+	}
+}
+
 func TestNativeH264(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -31,8 +45,12 @@ func TestNativeH264(t *testing.T) {
 	defer cancel()
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var turn Turn
-		if err := json.NewDecoder(r.Body).Decode(&turn); err != nil || r.URL.Path != "/video" || len(turn.Units) < 2 {
+		if err := json.NewDecoder(r.Body).Decode(&turn); err != nil || (r.URL.Path != "/video" && r.URL.Path != "/preencode") || len(turn.Units) < 2 {
 			t.Error("invalid inference video")
+		}
+		if r.URL.Path == "/preencode" {
+			json.NewEncoder(w).Encode(map[string]string{"status": "encoded"})
+			return
 		}
 		json.NewEncoder(w).Encode(`["done"]`)
 	}))
