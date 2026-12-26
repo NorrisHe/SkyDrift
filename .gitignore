@@ -42,3 +42,15 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local instructions and experiment artifacts
+/AGENT.md
+/deploy/packed/
+*.nsys-rep
+*.qdstrm
+*.basalt
+*.omni
+*.so
+*.o
+*.sve
+*.wav
