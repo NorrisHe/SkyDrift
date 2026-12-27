@@ -379,24 +379,6 @@
   }
   .cmd-input-wrap input::placeholder { color: var(--dim); }
 
-  .quick-chips {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-  .chip {
-    font: 11.5px/1 var(--font-ui);
-    padding: 5px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--muted);
-    cursor: pointer;
-    transition: all .18s var(--spring);
-  }
-  .chip:hover { color: var(--text); border-color: var(--border-hi); background: rgba(255, 255, 255, 0.07); transform: translateY(-1px); }
-
   /* Right Flight Instruments */
   .kpi-stack {
     display: grid;
@@ -740,6 +722,145 @@
   .toggle-row[data-on="true"] .switch { background: var(--emerald); }
   .toggle-row[data-on="true"] .switch::after { transform: translateX(18px); background: #042117; }
 
+  .settings-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .vp-card {
+    margin-top: 4px;
+    padding: 13px 14px;
+    border-radius: 11px;
+    background: rgba(167, 139, 250, 0.055);
+    border: 1px solid rgba(167, 139, 250, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: border-color .25s, background .25s, box-shadow .25s;
+  }
+  .vp-card.recording {
+    background: rgba(16, 232, 164, 0.06);
+    border-color: rgba(16, 232, 164, 0.52);
+    box-shadow: 0 0 0 3px rgba(16, 232, 164, 0.1);
+  }
+  .vp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .vp-pill {
+    font: 600 10.5px/1 var(--font-mono);
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .vp-pill.ok {
+    background: var(--emerald-dim);
+    border-color: rgba(16, 232, 164, 0.4);
+    color: var(--emerald);
+  }
+  .vp-pill.rec {
+    background: var(--amber-dim);
+    border-color: rgba(245, 166, 35, 0.45);
+    color: var(--amber);
+  }
+  .vp-prompt {
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: rgba(7, 10, 14, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .vp-card.recording .vp-prompt {
+    border-color: rgba(16, 232, 164, 0.42);
+    background: rgba(5, 20, 16, 0.72);
+  }
+  .vp-prompt-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .vp-quote {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.5;
+    color: #f3f7fc;
+    letter-spacing: 0.01em;
+  }
+  .vp-meter-wrap {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .vp-card.recording .vp-meter-wrap {
+    display: flex;
+  }
+  .vp-prog-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .vp-prog-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--emerald), var(--ice));
+    transition: width .08s linear;
+  }
+  .vp-mic-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font: 500 11px var(--font-mono);
+    color: var(--emerald);
+  }
+  .vp-mic-track {
+    flex: 1;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .vp-mic-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--emerald);
+    transition: width .06s linear;
+  }
+  .vp-feedback {
+    display: none;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    font-weight: 550;
+  }
+  .vp-feedback.ok {
+    display: block;
+    background: rgba(16, 232, 164, 0.12);
+    border: 1px solid rgba(16, 232, 164, 0.36);
+    color: #86efac;
+  }
+  .vp-feedback.err {
+    display: block;
+    background: rgba(255, 84, 104, 0.12);
+    border: 1px solid rgba(255, 84, 104, 0.36);
+    color: #fda4af;
+  }
+
   .settings-footer {
     grid-column: 1 / -1;
     display: flex;
@@ -851,13 +972,6 @@
               <button class="btn" id="btnMic" style="height:38px">开麦</button>
               <button class="btn btn-danger" id="btnStop" style="height:38px">急停</button>
             </div>
-            <div class="quick-chips">
-              <span style="font-size:11px;color:var(--dim)">快捷测试:</span>
-              <button class="chip" data-cmd="打开浏览器">打开浏览器</button>
-              <button class="chip" data-cmd="打开记事本">打开记事本</button>
-              <button class="chip" data-cmd="打开计算器">打开计算器</button>
-              <button class="chip" id="btnHeroVP" style="margin-left:auto;border-color:rgba(167,139,250,0.4);color:#d8b4fe">未录声纹 · 点击录制</button>
-            </div>
           </div>
 
           <div class="kpi-stack">
@@ -902,92 +1016,122 @@
     <!-- VIEW 2: SETTINGS -->
     <section class="view" id="view-settings">
       <div class="settings-grid">
-        <div class="card sec">
-          <div class="sec-title">网络与网关连接</div>
-          <div class="sec-sub">通过受信任私网（Tailscale / Loopback）的 KCP 与 Pion WebRTC 通信</div>
+        <div class="settings-col">
+          <div class="card sec">
+            <div class="sec-title">网络与网关连接</div>
+            <div class="sec-sub">通过受信任私网（Tailscale / Loopback）的 KCP 与 Pion WebRTC 通信</div>
 
-          <div class="field">
-            <label>本机 IP (Local IPv4)</label>
-            <div class="ip-wrap">
-              <input id="cfgLocal" placeholder="100.x.x.x">
-              <button class="btn" id="btnDetectIP" style="height:36px">自动检测</button>
+            <div class="field">
+              <label>本机 IP (Local IPv4)</label>
+              <div class="ip-wrap">
+                <input id="cfgLocal" placeholder="100.x.x.x">
+                <button class="btn" id="btnDetectIP" style="height:36px">自动检测</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>GPU 网关 IP (Gateway IPv4)</label>
+              <input id="cfgGateway" placeholder="100.x.x.x">
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label>KCP 信令端口</label>
+                <input id="cfgPort" type="number" min="1" max="65535" value="18935">
+              </div>
+              <div class="field">
+                <label>会话名称 (Session)</label>
+                <input id="cfgSession" placeholder="local">
+              </div>
             </div>
           </div>
 
-          <div class="field">
-            <label>GPU 网关 IP (Gateway IPv4)</label>
-            <input id="cfgGateway" placeholder="100.x.x.x">
-          </div>
+          <div class="card sec">
+            <div class="sec-title">核心能力与安全策略</div>
+            <div class="sec-sub">所有配置会自动持久化到本地，下次双击可直接启动</div>
 
-          <div class="field-row">
-            <div class="field">
-              <label>KCP 信令端口</label>
-              <input id="cfgPort" type="number" min="1" max="65535" value="18935">
+            <div class="toggle-row" id="tgLive" data-key="live" data-on="true">
+              <div class="tg-info"><span class="tg-name">启用实时键鼠控制</span><span class="tg-desc">关闭后仅预览模型动作，不执行真实输入</span></div>
+              <div class="switch"></div>
             </div>
-            <div class="field">
-              <label>会话名称 (Session)</label>
-              <input id="cfgSession" placeholder="local">
+            <div class="toggle-row" id="tgVideo" data-key="video" data-on="true">
+              <div class="tg-info"><span class="tg-name">持续 H.264 视频流</span><span class="tg-desc">Windows MF 编码 + 说话期视觉预热与 SSIM 复用</span></div>
+              <div class="switch"></div>
+            </div>
+            <div class="toggle-row" id="tgMic" data-key="microphone" data-on="true">
+              <div class="tg-info"><span class="tg-name">麦克风语音监听</span><span class="tg-desc">16 kHz 自适应回声消除、噪声门控与流式 ASR</span></div>
+              <div class="switch"></div>
+            </div>
+            <div class="toggle-row" id="tgSpeak" data-key="speak" data-on="true">
+              <div class="tg-info"><span class="tg-name">SAPI 语音播报回复</span><span class="tg-desc">任务结束自动语音反馈，支持随时打断</span></div>
+              <div class="switch"></div>
+            </div>
+            <div class="toggle-row" id="tgKbd" data-key="keyboard_only" data-on="false">
+              <div class="tg-info"><span class="tg-name">仅键盘安全模式</span><span class="tg-desc">禁用鼠标点击与拖拽动作</span></div>
+              <div class="switch"></div>
+            </div>
+            <div class="toggle-row" id="tgHud" data-key="show_hud" data-on="true">
+              <div class="tg-info"><span class="tg-name">顶部灵动悬浮窗</span><span class="tg-desc">置顶不抢焦点，且对截屏与录屏完全隐身</span></div>
+              <div class="switch"></div>
             </div>
           </div>
         </div>
 
-        <div class="card sec">
-          <div class="sec-title">核心能力与安全策略</div>
-          <div class="sec-sub">所有配置会自动持久化到本地，下次双击可直接启动</div>
+        <div class="settings-col">
+          <div class="card sec">
+            <div class="sec-title">语音增强与声纹锁</div>
+            <div class="sec-sub">内置本地神经降噪、本机回声消除与声纹校验，避免外放音乐或旁人误触发</div>
 
-          <div class="toggle-row" id="tgLive" data-key="live" data-on="true">
-            <div class="tg-info"><span class="tg-name">启用实时键鼠控制</span><span class="tg-desc">关闭后仅预览模型动作，不执行真实输入</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgVideo" data-key="video" data-on="true">
-            <div class="tg-info"><span class="tg-name">持续 H.264 视频流</span><span class="tg-desc">Windows MF 编码 + 说话期视觉预热与 SSIM 复用</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgMic" data-key="microphone" data-on="true">
-            <div class="tg-info"><span class="tg-name">麦克风语音监听</span><span class="tg-desc">16 kHz 自适应回声消除、噪声门控与流式 ASR</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgSpeak" data-key="speak" data-on="true">
-            <div class="tg-info"><span class="tg-name">SAPI 语音播报回复</span><span class="tg-desc">任务结束自动语音反馈，支持随时打断</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgKbd" data-key="keyboard_only" data-on="false">
-            <div class="tg-info"><span class="tg-name">仅键盘安全模式</span><span class="tg-desc">禁用鼠标点击与拖拽动作</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgHud" data-key="show_hud" data-on="true">
-            <div class="tg-info"><span class="tg-name">顶部灵动悬浮窗</span><span class="tg-desc">置顶不抢焦点，且对截屏与录屏完全隐身</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgNeuralNS" data-key="neural_denoise" data-on="true">
-            <div class="tg-info"><span class="tg-name">GTCRN 神经降噪（抗外放音乐）</span><span class="tg-desc">内置 16 kHz 流式人声增强模型，本地抑制音乐与背景人声</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgSysAEC" data-key="system_aec" data-on="true">
-            <div class="tg-info"><span class="tg-name">本机系统回声消除 (WASAPI)</span><span class="tg-desc">实时回采本机扬声器播放音频，抵消电脑外放音乐与视频</span></div>
-            <div class="switch"></div>
-          </div>
-          <div class="toggle-row" id="tgVP" data-key="voiceprint" data-on="false">
-            <div class="tg-info"><span class="tg-name">声纹锁（仅听我的声音）</span><span class="tg-desc">内置 3D-Speaker CAM++ 本地校验，非本人声音不发往服务端</span></div>
-            <div class="switch"></div>
-          </div>
+            <div class="toggle-row" id="tgNeuralNS" data-key="neural_denoise" data-on="true">
+              <div class="tg-info"><span class="tg-name">GTCRN 神经降噪（抗外放音乐）</span><span class="tg-desc">内置 16 kHz 流式人声增强模型，本地抑制音乐与背景人声</span></div>
+              <div class="switch"></div>
+            </div>
+            <div class="toggle-row" id="tgSysAEC" data-key="system_aec" data-on="true">
+              <div class="tg-info"><span class="tg-name">本机系统回声消除 (WASAPI)</span><span class="tg-desc">实时回采本机扬声器播放音频，抵消电脑外放音乐与视频</span></div>
+              <div class="switch"></div>
+            </div>
+            <div class="toggle-row" id="tgVP" data-key="voiceprint" data-on="false">
+              <div class="tg-info"><span class="tg-name">声纹锁（仅听我的声音）</span><span class="tg-desc">内置 3D-Speaker CAM++ 本地校验，非本人声音不发往服务端</span></div>
+              <div class="switch"></div>
+            </div>
 
-          <div style="margin-top:10px;padding:12px;border-radius:10px;background:rgba(167,139,250,0.06);border:1px solid rgba(167,139,250,0.22);display:flex;flex-direction:column;gap:8px">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-              <span style="font-size:12.5px;font-weight:600;color:#e6edf5">个人声纹档案</span>
-              <span id="vpStatus" style="font:500 11px var(--font-mono);color:var(--muted)">尚未录入</span>
-            </div>
-            <div style="font-size:11.5px;color:var(--muted);line-height:1.45">
-              点击录制后请用平时语速连续朗读 4 秒（例如：「你好天航，帮我打开浏览器并整理桌面任务」），仅在本地保存 192 维声纹特征，不保留录音。
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <button class="btn btn-primary" id="btnEnrollVP" style="height:32px;font-size:12px">录制我的声纹 (4秒)</button>
-              <button class="btn btn-ghost" id="btnClearVP" style="height:32px;font-size:12px">清除声纹</button>
-              <select id="cfgVPThresh" style="margin-left:auto;height:32px;padding:0 10px;border-radius:8px;background:rgba(6,10,16,0.9);color:#e6edf5;border:1px solid var(--border);font:500 11.5px var(--font-mono)">
-                <option value="0.42">阈值: 宽松 (0.42)</option>
-                <option value="0.52" selected>阈值: 标准 (0.52)</option>
-                <option value="0.62">阈值: 严格 (0.62)</option>
-              </select>
+            <div class="vp-card" id="vpCard">
+              <div class="vp-head">
+                <span style="font-size:13px;font-weight:650;color:#e6edf5">个人声纹档案</span>
+                <span id="vpStatus" class="vp-pill">尚未录入</span>
+              </div>
+
+              <div class="vp-prompt">
+                <div class="vp-prompt-bar">
+                  <span id="vpPromptHint">点击下方录制按钮后，请用平时语速朗读例句：</span>
+                  <button class="btn btn-ghost" id="btnNextVPQuote" style="height:22px;padding:0 8px;font-size:11px">换一句</button>
+                </div>
+                <div class="vp-quote" id="vpSampleText">「你好天航，请帮我打开浏览器，并整理今天的待办事项。」</div>
+              </div>
+
+              <div class="vp-meter-wrap" id="vpMeterWrap">
+                <div class="vp-prog-track"><div class="vp-prog-fill" id="vpProgFill"></div></div>
+                <div class="vp-mic-row">
+                  <span id="vpCountdown">正在录音 · 剩余 4.0 秒</span>
+                  <div class="vp-mic-track"><div class="vp-mic-fill" id="vpMicFill"></div></div>
+                </div>
+              </div>
+
+              <div class="vp-feedback" id="vpFeedback"></div>
+
+              <div style="font-size:11px;color:var(--muted);line-height:1.45">
+                仅在本地保存 192 维声纹特征向量，不保留原始录音，录制成功后会自动开启声纹锁。
+              </div>
+
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-primary" id="btnEnrollVP" style="height:32px;font-size:12px">录制我的声纹 (4秒)</button>
+                <button class="btn btn-ghost" id="btnClearVP" style="height:32px;font-size:12px">清除声纹</button>
+                <select id="cfgVPThresh" style="margin-left:auto;height:32px;padding:0 10px;border-radius:8px;background:rgba(6,10,16,0.9);color:#e6edf5;border:1px solid var(--border);font:500 11.5px var(--font-mono)">
+                  <option value="0.42">阈值: 宽松 (0.42)</option>
+                  <option value="0.52" selected>阈值: 标准 (0.52)</option>
+                  <option value="0.62">阈值: 严格 (0.62)</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>
@@ -1097,34 +1241,35 @@ function renderState() {
   $("kpiIntent").textContent = s.intent || "IDLE";
   $("kpiSteps").textContent = String(s.steps || 0);
 
-  const vpBtn = $("btnHeroVP");
-  if (vpBtn) {
-    if (s.vpEnrolling) {
-      vpBtn.textContent = "声纹录制中 (4s)…";
-    } else if (s.vpEnrolled && s.cfg.voiceprint) {
-      vpBtn.textContent = "声纹锁 · 已启用";
-      vpBtn.style.borderColor = "rgba(16,232,164,0.45)";
-      vpBtn.style.color = "var(--emerald)";
-    } else if (s.vpEnrolled) {
-      vpBtn.textContent = "声纹已录 · 未开启";
-      vpBtn.style.borderColor = "rgba(245,166,35,0.45)";
-      vpBtn.style.color = "var(--amber)";
-    } else {
-      vpBtn.textContent = "未录声纹 · 点击录制";
-      vpBtn.style.borderColor = "rgba(167,139,250,0.4)";
-      vpBtn.style.color = "#d8b4fe";
-    }
-  }
+  const vpCard = $("vpCard");
+  if (vpCard) vpCard.classList.toggle("recording", !!s.vpEnrolling);
   const vpStatus = $("vpStatus");
   if (vpStatus) {
-    vpStatus.textContent = s.vpEnrolling
-      ? "正在录制 4 秒语音…"
-      : (s.vpEnrolled ? `已录入 (${s.vpUpdatedAt || "本地"})` : "尚未录入");
+    if (s.vpEnrolling) {
+      vpStatus.textContent = "正在录制…";
+      vpStatus.className = "vp-pill rec";
+    } else if (s.vpEnrolled) {
+      vpStatus.textContent = s.vpUpdatedAt ? `✓ 已录制成功 · ${s.vpUpdatedAt}` : "✓ 已录制成功";
+      vpStatus.className = "vp-pill ok";
+    } else {
+      vpStatus.textContent = "尚未录入";
+      vpStatus.className = "vp-pill";
+    }
+  }
+  const vpPromptHint = $("vpPromptHint");
+  if (vpPromptHint) {
+    vpPromptHint.textContent = s.vpEnrolling
+      ? "正在录音，请用平时语速自然朗读下方例句："
+      : "点击下方录制按钮后，请用平时语速朗读例句：";
   }
   const enrollBtn = $("btnEnrollVP");
   if (enrollBtn) {
     enrollBtn.disabled = !!s.vpEnrolling;
-    enrollBtn.textContent = s.vpEnrolling ? "录制中 (请朗读)…" : (s.vpEnrolled ? "重新录制声纹 (4秒)" : "录制我的声纹 (4秒)");
+    enrollBtn.textContent = s.vpEnrolling ? "录制中，请朗读例句…" : (s.vpEnrolled ? "重新录制声纹 (4秒)" : "录制我的声纹 (4秒)");
+  }
+  const clearBtn = $("btnClearVP");
+  if (clearBtn) {
+    clearBtn.disabled = !!s.vpEnrolling || !s.vpEnrolled;
   }
 }
 
@@ -1272,6 +1417,10 @@ window.skyMic = (rms, voiced) => {
   appState.rms = rms;
   appState.voiced = voiced;
   targetEnergy = Math.min(1, rms / 1100);
+  if (appState.vpEnrolling && $("vpMicFill")) {
+    const pct = Math.min(100, Math.round((rms / 900) * 100));
+    $("vpMicFill").style.width = `${pct}%`;
+  }
 };
 
 /* Controls -> Go RPC */
@@ -1299,33 +1448,75 @@ async function submitCmd() {
 }
 $("btnSend").onclick = submitCmd;
 $("cmdInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitCmd(); });
-document.querySelectorAll(".chip").forEach((c) => {
-  if (!c.dataset.cmd) return;
-  c.onclick = async () => {
-    const err = await window.goSendCommand(c.dataset.cmd);
-    if (err) toast(err);
+
+const vpSampleSentences = [
+  "「你好天航，请帮我打开浏览器，并整理今天的待办事项。」",
+  "「今天天气不错，请帮我打开记事本写一段会议纪要。」",
+  "「请帮我切换到桌面，检查一下当前正在运行的任务。」",
+];
+let vpQuoteIdx = 0;
+if ($("btnNextVPQuote")) {
+  $("btnNextVPQuote").onclick = () => {
+    vpQuoteIdx = (vpQuoteIdx + 1) % vpSampleSentences.length;
+    if ($("vpSampleText")) $("vpSampleText").textContent = vpSampleSentences[vpQuoteIdx];
   };
-});
+}
+
+let vpTimer = null;
+function setVPFeedback(kind, msg) {
+  const el = $("vpFeedback");
+  if (!el) return;
+  el.className = kind ? `vp-feedback ${kind}` : "vp-feedback";
+  el.textContent = msg || "";
+}
 
 async function runEnrollVP() {
-  toast("开始录制 4 秒声纹，请自然朗读一句话…");
+  setVPFeedback("", "");
+  appState.vpEnrolling = true;
+  renderState();
+  const startAt = Date.now();
+  const totalMs = 4000;
+  clearInterval(vpTimer);
+  if ($("vpProgFill")) $("vpProgFill").style.width = "0%";
+  if ($("vpMicFill")) $("vpMicFill").style.width = "0%";
+  if ($("vpCountdown")) $("vpCountdown").textContent = "正在录音 · 剩余 4.0 秒";
+  vpTimer = setInterval(() => {
+    const elapsed = Date.now() - startAt;
+    const pct = Math.min(100, (elapsed / totalMs) * 100);
+    const rem = Math.max(0, (totalMs - elapsed) / 1000);
+    if ($("vpProgFill")) $("vpProgFill").style.width = `${pct.toFixed(1)}%`;
+    if ($("vpCountdown")) {
+      $("vpCountdown").textContent = rem > 0 ? `正在录音 · 剩余 ${rem.toFixed(1)} 秒` : "正在提取声纹特征…";
+    }
+  }, 80);
+
   const err = await window.goEnrollVoiceprint();
-  toast(err ? ("声纹录制失败: " + err) : "声纹已保存并自动启用声纹锁");
+  clearInterval(vpTimer);
+  vpTimer = null;
+  appState.vpEnrolling = false;
+  if ($("vpProgFill")) $("vpProgFill").style.width = err ? "0%" : "100%";
+  if ($("vpMicFill")) $("vpMicFill").style.width = "0%";
+  renderState();
+
+  if (err) {
+    setVPFeedback("err", "录制失败：" + err);
+    toast("声纹录制失败: " + err);
+  } else {
+    setVPFeedback("ok", "✓ 声纹已录制成功！已保存到本地并自动开启声纹锁。");
+    toast("声纹已录制成功");
+  }
 }
 if ($("btnEnrollVP")) $("btnEnrollVP").onclick = runEnrollVP;
-if ($("btnHeroVP")) {
-  $("btnHeroVP").onclick = () => {
-    if (!appState.vpEnrolled) {
-      runEnrollVP();
-    } else {
-      document.querySelector('.tab-btn[data-target="settings"]')?.click();
-    }
-  };
-}
 if ($("btnClearVP")) {
   $("btnClearVP").onclick = async () => {
     const err = await window.goClearVoiceprint();
-    toast(err ? ("清除失败: " + err) : "已清除本地声纹");
+    if (err) {
+      setVPFeedback("err", "清除失败：" + err);
+      toast("清除失败: " + err);
+    } else {
+      setVPFeedback("", "");
+      toast("已清除本地声纹");
+    }
   };
 }
 

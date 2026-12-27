@@ -247,3 +247,17 @@ func TestIntentPayloadAndWaterfallDetails(t *testing.T) {
 		t.Fatalf("unexpected intent waterfall row: %+v", intRow)
 	}
 }
+
+func TestConsoleHTMLSettingsOnlyVoiceprintAndNoQuickTests(t *testing.T) {
+	if strings.Contains(consoleHTML, "快捷测试") || strings.Contains(consoleHTML, "quick-chips") {
+		t.Fatal("consoleHTML should not include quick-test buttons")
+	}
+	if strings.Contains(consoleHTML, "btnHeroVP") {
+		t.Fatal("consoleHTML should not include voiceprint button on home telemetry view")
+	}
+	for _, want := range []string{"id=\"vpSampleText\"", "id=\"vpFeedback\"", "声纹已录制成功"} {
+		if !strings.Contains(consoleHTML, want) {
+			t.Fatalf("consoleHTML missing settings voiceprint UX marker %q", want)
+		}
+	}
+}
