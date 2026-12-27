@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtaci/kcp-go/v5"
@@ -296,7 +297,64 @@ func infer(ctx context.Context, url string, t Turn) (string, error) {
 	}
 }
 
+type trackedConn struct {
+	id         uint64
+	lastActive atomic.Int64
+	cancel     context.CancelFunc
+}
+
+// connTracker bounds concurrent gateway sessions and evicts the
+// least-recently-used connection when capacity is reached, so abruptly
+// disconnected clients cannot exhaust gateway slots.
+type connTracker struct {
+	limit   int
+	mu      sync.Mutex
+	nextID  uint64
+	entries map[uint64]*trackedConn
+}
+
+func newConnTracker(limit int) *connTracker {
+	return &connTracker{limit: limit, entries: make(map[uint64]*trackedConn, limit)}
+}
+
+func (t *connTracker) admit(cancel context.CancelFunc) (id uint64, touch func(), release func()) {
+	now := time.Now().UnixNano()
+	t.mu.Lock()
+	var victim *trackedConn
+	if len(t.entries) >= t.limit {
+		for _, e := range t.entries {
+			if victim == nil || e.lastActive.Load() < victim.lastActive.Load() {
+				victim = e
+			}
+		}
+		if victim != nil {
+			delete(t.entries, victim.id)
+		}
+	}
+	t.nextID++
+	entry := &trackedConn{id: t.nextID, cancel: cancel}
+	entry.lastActive.Store(now)
+	t.entries[entry.id] = entry
+	t.mu.Unlock()
+
+	if victim != nil && victim.cancel != nil {
+		victim.cancel()
+	}
+
+	touch = func() { entry.lastActive.Store(time.Now().UnixNano()) }
+	release = func() {
+		t.mu.Lock()
+		delete(t.entries, entry.id)
+		t.mu.Unlock()
+	}
+	return entry.id, touch, release
+}
+
 func serve(ctx context.Context, ip net.IP, link *rtc.Link, url string) {
+	serveTracked(ctx, ip, link, url, nil)
+}
+
+func serveTracked(ctx context.Context, ip net.IP, link *rtc.Link, url string, touch func()) {
 	defer link.Close()
 	stop := context.AfterFunc(ctx, func() { link.Close() })
 	defer stop()
@@ -317,8 +375,11 @@ func serve(ctx context.Context, ip net.IP, link *rtc.Link, url string) {
 		if ch.Receive(&turn) != nil {
 			return
 		}
+		if touch != nil {
+			touch()
+		}
 		if turn.Stamp != 0 {
-			receiveStream(ctx, ch, turn, url)
+			receiveStream(ctx, ch, turn, url, touch)
 			return
 		}
 		call, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -351,7 +412,7 @@ func (n Network) Serve(ctx context.Context) error {
 	defer listener.Close()
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
-	slots := make(chan struct{}, 8)
+	tracker := newConnTracker(8)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -362,14 +423,12 @@ func (n Network) Serve(ctx context.Context) error {
 			conn.Close()
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-			go func() {
-				defer func() { <-slots }()
-				serve(ctx, net.ParseIP(n.Local), rtc.Wrap(conn), "http://127.0.0.1:18934")
-			}()
-		default:
-			conn.Close()
-		}
+		connCtx, connCancel := context.WithCancel(ctx)
+		_, touch, release := tracker.admit(connCancel)
+		go func(c net.Conn) {
+			defer connCancel()
+			defer release()
+			serveTracked(connCtx, net.ParseIP(n.Local), rtc.Wrap(c), "http://127.0.0.1:18934", touch)
+		}(conn)
 	}
 }

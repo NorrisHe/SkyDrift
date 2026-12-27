@@ -130,7 +130,7 @@ func submitPreencode(jobs chan preencodeJob, job preencodeJob) {
 	}
 }
 
-func receiveStream(ctx context.Context, ch *rtc.Channel, t Turn, url string) {
+func receiveStream(ctx context.Context, ch *rtc.Channel, t Turn, url string, touch func()) {
 	id := t.Stream
 	if len(id) != 32 {
 		return
@@ -163,6 +163,9 @@ func receiveStream(ctx context.Context, ch *rtc.Channel, t Turn, url string) {
 			submitPreencode(jobs, preencodeJob{Stream: id, Stamp: stamp, Units: units})
 		}
 		previousPin = t.Pin
+		if touch != nil {
+			touch()
+		}
 		t = Turn{}
 		if ch.Receive(&t) != nil {
 			return

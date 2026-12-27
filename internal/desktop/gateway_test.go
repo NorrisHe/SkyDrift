@@ -318,3 +318,28 @@ func TestPipelineAudioScope(t *testing.T) {
 		t.Fatal("cross-stream reference accepted")
 	}
 }
+
+func TestConnTrackerLRUEviction(t *testing.T) {
+	tr := newConnTracker(2)
+	var c1, c2, c3 atomic.Bool
+	_, touch1, rel1 := tr.admit(func() { c1.Store(true) })
+	defer rel1()
+	time.Sleep(2 * time.Millisecond)
+	_, _, rel2 := tr.admit(func() { c2.Store(true) })
+	defer rel2()
+	time.Sleep(2 * time.Millisecond)
+	// Refresh connection 1 so connection 2 becomes the LRU victim.
+	touch1()
+	time.Sleep(2 * time.Millisecond)
+	_, _, rel3 := tr.admit(func() { c3.Store(true) })
+	defer rel3()
+	if c1.Load() {
+		t.Fatal("active connection 1 should not be evicted")
+	}
+	if !c2.Load() {
+		t.Fatal("least-recently-used connection 2 should be evicted")
+	}
+	if c3.Load() {
+		t.Fatal("new connection 3 should not be evicted")
+	}
+}
