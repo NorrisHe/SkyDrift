@@ -484,20 +484,25 @@ func (s *uiState) applyEvent(m map[string]any) {
 		thresh := numField(m, "threshold")
 		s.phase = "IDLE"
 		s.accentColor = colRGB(245, 166, 35)
-		s.statusText = fmt.Sprintf("非本人声纹已拦截 (%.2f < %.2f)", score, thresh)
+		ms := numField(m, "verification_ms")
+		s.statusText = fmt.Sprintf("声纹未通过 (%.2f < %.2f)，本句音频未上传", score, thresh)
+		if m["verification_error"] == true {
+			s.phase = "ERROR"
+			s.statusText = "声纹校验异常，本句音频未上传"
+		}
 		s.pushBarLocked(wfRowJSON{
 			Kind:       "rejected",
 			Label:      fmt.Sprintf("声纹拦截 · %.2f", score),
 			Intent:     "REJECTED",
-			Transcript: fmt.Sprintf("本地 CAM++ 拦截：声纹相似度 %.2f 低于阈值 %.2f（未发往服务器）", score, thresh),
+			Transcript: s.statusText,
 			VPScore:    score,
 			Tags:       []string{"VP-BLOCK"},
 			Segs: []wfSegJSON{
-				{Name: "Voiceprint", Cls: "s-cap", Ms: 20},
+				{Name: "Voiceprint", Cls: "s-cap", Ms: ms},
 			},
-			Total: 20,
+			Total: ms,
 		})
-		s.pushLogLocked("warn", fmt.Sprintf("声纹拦截: 相似度=%.2f < %.2f（已本地过滤）", score, thresh))
+		s.pushLogLocked("warn", s.statusText)
 	case "input_audio_buffer.speech_stopped":
 		dur := numField(m, "duration_ms")
 		s.vadMs = numField(m, "vad_ms")
@@ -1712,6 +1717,12 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 	_ = wv.Bind("goSaveConfig", func(c UIConfig) string {
 		if err := validateUIConfig(c); err != nil {
 			return err.Error()
+		}
+		app.state.mu.Lock()
+		restart := app.state.running && (app.state.cfg.Voiceprint != c.Voiceprint || app.state.cfg.VPThreshold != c.VPThreshold)
+		app.state.mu.Unlock()
+		if restart {
+			return "修改声纹锁请使用「保存并重启服务」"
 		}
 		if err := saveUIConfig(c); err != nil {
 			return err.Error()

@@ -215,6 +215,9 @@ func loadVoiceprint() (*voiceprintProfile, error) {
 		return nil, errors.New("invalid voiceprint dimension")
 	}
 	p.Embedding = l2Normalize(p.Embedding)
+	if !(cosineSimilarity(p.Embedding, p.Embedding) > 0.99) {
+		return nil, errors.New("invalid voiceprint vector")
+	}
 	return &p, nil
 }
 
@@ -317,7 +320,7 @@ func newVoiceprintVerifier(threshold float64) (*voiceprintVerifier, error) {
 // verify returns (match, similarityScore, error).
 func (v *voiceprintVerifier) verify(pcm16 []byte) (bool, float64, error) {
 	if v == nil {
-		return true, 1.0, nil
+		return false, 0, errors.New("voiceprint verifier unavailable")
 	}
 	v.mu.Lock()
 	prof := v.profile
@@ -325,7 +328,7 @@ func (v *voiceprintVerifier) verify(pcm16 []byte) (bool, float64, error) {
 	sess := v.sess
 	v.mu.Unlock()
 	if prof == nil || sess == nil {
-		return true, 1.0, nil
+		return false, 0, errors.New("voiceprint verifier unavailable")
 	}
 	feats, numFrames := extractFbank80(pcm16)
 	if numFrames < 20 {
@@ -339,7 +342,7 @@ func (v *voiceprintVerifier) verify(pcm16 []byte) (bool, float64, error) {
 		[]int{voiceprintDim},
 	)
 	if err != nil {
-		return true, 0, err // fail-open on unexpected runtime error so user isn't locked out
+		return false, 0, err
 	}
 	emb := l2Normalize(outs[0])
 	score := cosineSimilarity(emb, prof.Embedding)

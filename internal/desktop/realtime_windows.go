@@ -260,18 +260,12 @@ func (s *session) handle(e event) error {
 	return nil
 }
 
-func (s *session) listen() {
+func (s *session) listen(verifier *voiceprintVerifier) {
 	var proc processor
 	if s.mic && s.opt.NeuralDenoise {
 		if dn, err := newGTCRNDenoiser(); err == nil {
 			defer dn.close()
 			proc.neuralNS = dn.processBlock
-		}
-	}
-	var verifier *voiceprintVerifier
-	if s.mic && s.opt.Voiceprint {
-		if v, err := newVoiceprintVerifier(s.opt.VoiceprintThreshold); err == nil {
-			verifier = v
 		}
 	}
 	var d detector
@@ -378,6 +372,10 @@ func (s *session) listen() {
 			}
 		}
 		if pcm == nil {
+			// Locked microphones must never stream partial PCM or speculative intents.
+			if verifier != nil {
+				continue
+			}
 			// Bound in-flight audio. Final PCM repairs missing or late chunks.
 			if s.opt.control != nil && len(d.turn)-offset >= 8000 && d.quiet < speculateBlocks && sending.CompareAndSwap(false, true) {
 				chunk := Turn{Adaptive: s.mic, Speech: speech, Active: s.busy.Load(), Partial: true, Offset: offset, PCM: append([]byte(nil), d.turn[offset:]...)}
@@ -401,11 +399,6 @@ func (s *session) listen() {
 				}()
 			}
 			if snap := d.speculate(speculateBlocks); snap != nil && s.opt.control != nil {
-				if verifier != nil {
-					if ok, _, _ := verifier.verify(snap); !ok {
-						continue
-					}
-				}
 				cancelSpec()
 				id := version.Load()
 				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
@@ -450,16 +443,18 @@ func (s *session) listen() {
 		vpChecked := false
 		if verifier != nil {
 			vpChecked = true
+			started := time.Now()
 			ok, score, verr := verifier.verify(pcm)
+			elapsed := float64(time.Since(started).Microseconds()) / 1000
 			vpScore = math.Round(score*1000) / 1000
-			if verr == nil && !ok {
+			if verr != nil || !ok {
 				cancelSpec()
 				if s.opt.video != nil {
 					s.opt.video.clearSpeechPin()
 				}
 				s.frozen.Store(false)
 				s.emit("input_audio_buffer.rejected", message{
-					"reason":    "voiceprint",
+					"reason": "voiceprint", "verification_error": verr != nil, "verification_ms": elapsed,
 					"score":     vpScore,
 					"threshold": verifier.threshold,
 				})
@@ -601,6 +596,14 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 	if !o.Live || !validName.MatchString(o.Session) || mic && audio || o.Start != "" {
 		return errors.New("realtime requires --live --session NAME and one input source")
 	}
+	var verifier *voiceprintVerifier
+	if mic && o.Voiceprint {
+		var err error
+		verifier, err = newVoiceprintVerifier(o.VoiceprintThreshold)
+		if err != nil {
+			return errors.New("声纹锁初始化失败，监听未启动。请检查声纹档案和本地模型")
+		}
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if o.Video {
@@ -674,7 +677,7 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 		}()
 	}
 	if audio || mic {
-		go s.listen()
+		go s.listen(verifier)
 	}
 	for {
 		var err error

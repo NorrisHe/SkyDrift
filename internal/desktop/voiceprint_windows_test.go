@@ -3,6 +3,7 @@ package desktop
 import (
 	"encoding/binary"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,5 +101,49 @@ func TestEmbeddedCAMPPlusVoiceprintAndDiscrimination(t *testing.T) {
 	}
 	if musicOK || musicScore >= sameScore-0.25 {
 		t.Fatalf("expected music rejected with wide margin below same speaker (same=%.3f music=%.3f)", sameScore, musicScore)
+	}
+}
+
+func TestLockedMicrophoneFailsClosed(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	opt := Options{Live: true, Session: "test", Voiceprint: true}
+	for _, corrupt := range []bool{false, true} {
+		if corrupt {
+			if err := saveVoiceprint(&voiceprintProfile{Embedding: make([]float32, voiceprintDim)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := opt.Realtime(t.Context(), true, false, false, strings.NewReader(""), nil)
+		if err == nil || !strings.Contains(err.Error(), "声纹锁") {
+			t.Fatalf("startup: %v", err)
+		}
+	}
+}
+
+func TestVerificationErrorDiscardsUtterance(t *testing.T) {
+	rejected := make(chan message, 1)
+	s := session{ctx: t.Context(), blocks: make(chan []byte, 160), done: make(chan result, 1),
+		emit: func(kind string, m message) {
+			if kind == "input_audio_buffer.rejected" {
+				rejected <- m
+			}
+		}}
+	for i := range 150 {
+		b := make([]byte, 320)
+		if i < 40 {
+			for j := 0; j < len(b); j += 2 {
+				binary.LittleEndian.PutUint16(b[j:], 1000)
+			}
+		}
+		s.blocks <- b
+	}
+	go s.listen(&voiceprintVerifier{})
+	select {
+	case m := <-rejected:
+		if m["verification_error"] != true || s.frozen.Load() {
+			t.Fatal(m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("utterance not rejected")
 	}
 }
