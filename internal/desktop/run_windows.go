@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	w "github.com/zzl/go-win32api/v2/win32"
@@ -25,6 +26,44 @@ Check each result before continuing. Never use a terminal, execute commands, cha
 `
 const pointerPrompt = `Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x,y],[x,y]]], ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 `
+
+type adaptivePipe struct {
+	misses       int
+	backoffUntil time.Time
+	lastSkipped  atomic.Bool
+}
+
+func (p *adaptivePipe) shouldSpeculate(now time.Time) bool {
+	if p.lastSkipped.Swap(false) {
+		p.recordMiss(now)
+	}
+	return !now.Before(p.backoffUntil)
+}
+
+func (p *adaptivePipe) recordMiss(now time.Time) {
+	p.misses++
+	if p.misses >= 2 {
+		p.backoffUntil = now.Add(15 * time.Second)
+	}
+}
+
+func (p *adaptivePipe) recordHit() {
+	p.misses = 0
+	p.backoffUntil = time.Time{}
+}
+
+func stepVideoAfter(step int, after, now int64, pipelined bool) int64 {
+	if step == 0 {
+		return max(1, now-int64(350*time.Millisecond))
+	}
+	if pipelined {
+		return max(after, now-int64(145*time.Millisecond))
+	}
+	if after > 0 {
+		return after
+	}
+	return now
+}
 
 func repeated(a Action, history []string) bool {
 	if len(history) == 0 || a.Tool != "type" && a.Tool != "click" {
@@ -206,6 +245,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 	var lastActionAt time.Time
 	var stepID string
 	var after int64
+	var pipe adaptivePipe
 	recheck := false
 	for i := 0; i < o.Steps; i++ {
 		stepStart := time.Now()
@@ -228,7 +268,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		if o.Video {
 			turn.Stream = o.video.id
 			if i == 0 {
-				turn.After = max(1, o.video.now()-int64(350*time.Millisecond))
+				turn.After = stepVideoAfter(i, after, o.video.now(), false)
 				// If every spatial block between speech_started and now has SSIM >= 0.99,
 				// reuse the pre-encoded ViT + Vision-KV from speech start directly.
 				ssimStart := time.Now()
@@ -239,13 +279,11 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				metrics.SSIMMs = float64(time.Since(ssimStart).Microseconds()) / 1000.0
 				o.video.clearSpeechPin()
 			} else {
-				turn.After = o.video.now()
-				if stepID != "" {
+				pipelined := stepID != ""
+				turn.After = stepVideoAfter(i, after, o.video.now(), pipelined)
+				if pipelined {
 					turn.StepID = stepID
 					metrics.Pipeline = true
-					// Both frames must postdate the action. Use the latest
-					// pair already captured while the desktop settled.
-					turn.After = max(after, turn.After-int64(145*time.Millisecond))
 					stepID = ""
 				}
 			}
@@ -394,35 +432,49 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		state.History = state.History[max(0, len(state.History)-8):]
 		if action.Tool != "remember" {
 			deadline := lastActionAt.Add(120 * time.Millisecond)
-			if o.Video && o.control != nil && i+1 < o.Steps && action.Tool != "launch" {
+			if action.Tool == "launch" {
+				after = 0
+			} else if o.Video && i+1 < o.Steps {
 				after = o.video.now()
-				o.video.directUntil.Store(after + int64(160*time.Millisecond))
+				// Keep burst framing active through settle + next UIA capture so fresh
+				// post-action frames arrive immediately without triggering idle /preencode.
+				o.video.directUntil.Store(after + int64(260*time.Millisecond))
 				select {
 				case o.video.burst <- struct{}{}:
 				default:
 				}
-				if err = waitUntil(ctx, lastActionAt.Add(50*time.Millisecond)); err != nil {
-					return "", err
-				}
-				early := g
-				early.win = foreground()
-				// Navigation can transiently change the foreground window.
-				// Skip speculation without consuming the Escape key state.
-				stable := func() bool {
-					return time.Now().Before(deadline) && ctx.Err() == nil &&
-						(early.freeze == nil || !early.freeze.Load()) && early.win.Handle != 0 &&
-						foreground() == early.win && cursor() == early.point && bounds() == early.screen
-				}
-				if stable() {
-					instruction := nextInstruction(u, early, state, false, 120*time.Millisecond)
+				if o.control != nil && pipe.shouldSpeculate(time.Now()) {
+					if err = waitUntil(ctx, lastActionAt.Add(40*time.Millisecond)); err != nil {
+						return "", err
+					}
+					early := g
+					early.win = foreground()
+					// Navigation can transiently change the foreground window.
+					// Skip speculation without consuming the Escape key state.
+					stable := func() bool {
+						return time.Now().Before(deadline) && ctx.Err() == nil &&
+							(early.freeze == nil || !early.freeze.Load()) && early.win.Handle != 0 &&
+							foreground() == early.win && cursor() == early.point && bounds() == early.screen
+					}
 					if stable() {
-						stepID = rand.Text()
-						candidate := Turn{StepID: stepID, Ahead: true, Stream: o.video.id, After: after, Goal: state.Goal, Instruction: instruction, PCM: state.PCM}
-						go func() {
-							call, cancel := context.WithTimeout(ctx, 2*time.Second)
-							defer cancel()
-							_, _ = o.control.ask(call, candidate)
-						}()
+						instruction := nextInstruction(u, early, state, false, 120*time.Millisecond)
+						if stable() {
+							pipe.recordHit()
+							stepID = rand.Text()
+							candidate := Turn{StepID: stepID, Ahead: true, Stream: o.video.id, After: after, Goal: state.Goal, Instruction: instruction, PCM: state.PCM}
+							go func() {
+								call, cancel := context.WithTimeout(ctx, 2*time.Second)
+								defer cancel()
+								res, askErr := o.control.ask(call, candidate)
+								if askErr == nil && strings.TrimSpace(res) == "SKIP" {
+									pipe.lastSkipped.Store(true)
+								}
+							}()
+						} else {
+							// UIA capture exceeded the settle window; adaptively back off
+							// so we do not pay double UIA cost on heavy windows.
+							pipe.recordMiss(time.Now())
+						}
 					}
 				}
 			}

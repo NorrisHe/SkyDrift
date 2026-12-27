@@ -10,6 +10,19 @@ import numpy as np
 
 
 class DraftTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        worker.frames.clear()
+        worker.drafts.clear()
+        worker.steps.clear()
+        worker.anim_misses.clear()
+        worker.anim_until.clear()
+        worker.preencode_misses.clear()
+        worker.preencode_until.clear()
+        worker.warmed_frames.clear()
+        worker.active_actions = 0
+        worker.last_action_done = 0.0
+        worker.last_warm = None
+
     def test_confirmation_detects_screen_changes(self):
         a = worker.VideoTurn(
             pcm="AAA=", instruction="ui", stream_id="a" * 32, units=["a", "b"], stamp=10
@@ -235,4 +248,76 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await worker.warm(v), {"busy": True})
         finally:
             worker.active_actions = 0
-            worker.frames.pop("c" * 32, None)
+
+    async def test_adaptive_preencode_backoff_and_cooldown(self):
+        sid = "d" * 32
+        v = worker.Video(stream_id=sid, units=["a", "b"], stamp=10)
+        # During the inter-step cooldown after an action, /preencode yields GPU.
+        worker.last_action_done = worker.time.monotonic()
+        with (
+            patch.object(
+                worker, "picture", return_value={"image_url": {"url": "frame1"}}
+            ),
+            patch.object(
+                worker, "chat", AsyncMock(side_effect=AssertionError("cooldown"))
+            ),
+        ):
+            self.assertEqual(await worker.warm(v), {"busy": True})
+
+        # Idle stream warms normally, then backs off after 2 invalidated warms.
+        worker.last_action_done = 0.0
+        chat_mock = AsyncMock(return_value="ok")
+        with (
+            patch.object(worker, "chat", chat_mock),
+            patch.object(
+                worker,
+                "picture",
+                side_effect=[
+                    {"image_url": {"url": "warm1"}},
+                    {"image_url": {"url": "warm2"}},
+                    {"image_url": {"url": "warm3"}},
+                ],
+            ),
+        ):
+            self.assertEqual(await worker.warm(v), {"ok": True})
+            worker.note_frame_usage(sid, sha256(b"different1").digest())
+            self.assertEqual(await worker.warm(v), {"ok": True})
+            worker.note_frame_usage(sid, sha256(b"different2").digest())
+            self.assertEqual(await worker.warm(v), {"backoff": True})
+        self.assertEqual(chat_mock.await_count, 2)
+
+        # Static frame match clears backoff state.
+        worker.warmed_frames[sid] = b"same"
+        worker.note_frame_usage(sid, b"same")
+        self.assertNotIn(sid, worker.preencode_until)
+
+    async def test_listen_ahead_disables_thinking_and_skips_when_busy_or_animated(self):
+        sid = "e" * 32
+        worker.frames[sid] = (1, b"digest", {"image_url": {"url": "img"}})
+        s = worker.Speech()
+        s.context = (sid, 1, "ui")
+
+        # Strategic speech in listen-ahead must never enable thinking.
+        gen = AsyncMock(return_value='["click",500,500]')
+        with patch.object(worker, "generate", gen):
+            s.predict("玩一下这个游戏")
+            self.assertIsNotNone(s.draft)
+            await s.draft[1]
+            self.assertEqual(gen.await_args.kwargs.get("allow_thinking"), False)
+
+        # Active action suppresses listen-ahead.
+        s2 = worker.Speech()
+        s2.context = (sid, 1, "ui")
+        worker.active_actions = 1
+        with patch.object(worker, "generate", AsyncMock()) as gen2:
+            s2.predict("玩游戏")
+            self.assertIsNone(s2.draft)
+            gen2.assert_not_called()
+        worker.active_actions = 0
+
+        # Animated backoff suppresses listen-ahead.
+        worker.preencode_until[sid] = worker.time.monotonic() + 10.0
+        with patch.object(worker, "generate", AsyncMock()) as gen3:
+            s2.predict("玩游戏")
+            self.assertIsNone(s2.draft)
+            gen3.assert_not_called()

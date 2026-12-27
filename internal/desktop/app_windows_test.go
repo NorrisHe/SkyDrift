@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUIStateAndHitTest(t *testing.T) {
@@ -79,5 +80,44 @@ func TestStopActiveTaskCancelsOrStopsService(t *testing.T) {
 	app.stopActiveTask("hud")
 	if app.state.running || app.state.phase != "STOPPED" {
 		t.Fatalf("expected service stopped when idle, running=%v phase=%s", app.state.running, app.state.phase)
+	}
+}
+
+func TestStepVideoAfterAndAdaptivePipe(t *testing.T) {
+	now := int64(2 * time.Second)
+	after := int64(1800 * time.Millisecond)
+	if got := stepVideoAfter(0, 0, now, false); got != now-int64(350*time.Millisecond) {
+		t.Fatalf("step 0 after=%d, want %d", got, now-int64(350*time.Millisecond))
+	}
+	if got := stepVideoAfter(1, after, now, false); got != after {
+		t.Fatalf("non-pipelined step should reuse post-action after=%d, got %d", after, got)
+	}
+	if got := stepVideoAfter(1, 0, now, false); got != now {
+		t.Fatalf("step without prior after should use now=%d, got %d", now, got)
+	}
+	if got := stepVideoAfter(1, after, now, true); got != now-int64(145*time.Millisecond) {
+		t.Fatalf("pipelined step got %d", got)
+	}
+
+	var p adaptivePipe
+	t0 := time.Unix(1000, 0)
+	if !p.shouldSpeculate(t0) {
+		t.Fatal("fresh adaptivePipe should allow speculation")
+	}
+	p.lastSkipped.Store(true)
+	if !p.shouldSpeculate(t0.Add(time.Second)) {
+		t.Fatal("first SKIP should not back off yet")
+	}
+	p.lastSkipped.Store(true)
+	if p.shouldSpeculate(t0.Add(2 * time.Second)) {
+		t.Fatal("second consecutive SKIP should trigger backoff")
+	}
+	if !p.shouldSpeculate(t0.Add(18 * time.Second)) {
+		t.Fatal("backoff should expire after 15s")
+	}
+	p.recordMiss(t0.Add(20 * time.Second))
+	p.recordHit()
+	if p.misses != 0 {
+		t.Fatalf("recordHit should clear misses, got %d", p.misses)
 	}
 }

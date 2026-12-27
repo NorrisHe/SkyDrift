@@ -38,7 +38,11 @@ sessions = {}
 transcripts = {}
 anim_misses = {}
 anim_until = {}
+preencode_misses = {}
+preencode_until = {}
+warmed_frames = {}
 active_actions = 0
+last_action_done = 0.0
 audio_lock = asyncio.Lock()
 warm_lock = asyncio.Lock()
 last_warm = None
@@ -220,7 +224,17 @@ class Speech:
         self.finishing = final
         if not self.context or not text:
             return
+        now = time.monotonic()
         stream, stamp, instruction = self.context
+        # Never let background speech speculation contend with an active task or
+        # waste GPU on animated streams whose pre-speech frame will immediately go stale.
+        if (
+            active_actions > 0
+            or (now - last_action_done) < 1.5
+            or anim_until.get(stream, 0) > now
+            or preencode_until.get(stream, 0) > now
+        ):
+            return
         frame = frames.get(stream)
         if not frame or frame[0] != stamp:
             return
@@ -238,7 +252,9 @@ class Speech:
                 if not final:
                     return
                 task.cancel()
-        task = asyncio.create_task(generate(instruction, text, image))
+        task = asyncio.create_task(
+            generate(instruction, text, image, allow_thinking=False)
+        )
 
         def completed(t):
             if not t.cancelled():
@@ -509,6 +525,24 @@ def jpeg(im):
     }
 
 
+def note_frame_usage(stream_id, digest):
+    """Adaptively back off /preencode when warmed frames are repeatedly invalidated."""
+    warmed = warmed_frames.pop(stream_id, None)
+    if warmed is None:
+        return
+    if warmed == digest:
+        preencode_misses.pop(stream_id, None)
+        preencode_until.pop(stream_id, None)
+        return
+    misses = preencode_misses.get(stream_id, 0) + 1
+    preencode_misses[stream_id] = misses
+    if misses >= 2:
+        preencode_until[stream_id] = time.monotonic() + 15.0
+        log.info(
+            "preencode backoff animated stream=%s misses=%d", stream_id[:8], misses
+        )
+
+
 @app.post("/preencode")
 async def warm(a: Video):
     global last_warm
@@ -516,15 +550,22 @@ async def warm(a: Video):
     image = await asyncio.to_thread(picture, a)
     key = image_digest(image)
     put_bounded(frames, a.stream_id, (a.stamp, key, image), 4)
-    if active_actions > 0 or warm_lock.locked():
+    now = time.monotonic()
+    if active_actions > 0 or (now - last_action_done) < 1.5 or warm_lock.locked():
         return {"busy": True}
+    if preencode_until.get(a.stream_id, 0) > now:
+        return {"backoff": True}
     async with warm_lock:
-        if active_actions > 0:
+        now = time.monotonic()
+        if active_actions > 0 or (now - last_action_done) < 1.5:
             return {"busy": True}
+        if preencode_until.get(a.stream_id, 0) > now:
+            return {"backoff": True}
         warmed = False
         if last_warm != key:
             await chat(SYSTEM, [image, {"type": "text", "text": "Observe."}], 1)
             last_warm = key
+            warmed_frames[a.stream_id] = key
             warmed = True
         log.info(
             "preencode stream=%s stamp=%d warmed=%s ms=%.0f",
@@ -605,7 +646,7 @@ async def pipeline(a, text, image):
 
 
 async def action(a):
-    global active_actions
+    global active_actions, last_action_done
     t0 = time.monotonic()
     source = "goal" if a.goal.strip() else "audio"
     is_live_action = not (isinstance(a, VideoTurn) and a.ahead)
@@ -621,6 +662,8 @@ async def action(a):
             )
         if not text:
             raise HTTPException(422, "no speech")
+        if is_live_action and isinstance(a, Video):
+            note_frame_usage(a.stream_id, image_digest(image))
         if isinstance(a, VideoTurn) and (a.ahead or a.step_id):
             result = await pipeline(a, text, image)
             log.info(
@@ -666,6 +709,7 @@ async def action(a):
     finally:
         if is_live_action:
             active_actions = max(0, active_actions - 1)
+            last_action_done = time.monotonic()
 
 
 def spoken_terms(text):
@@ -690,8 +734,10 @@ def spoken_terms(text):
     return text
 
 
-async def generate(instruction, text, image):
-    mode, thinking, limit = choose_thinking(instruction, text)
+async def generate(instruction, text, image, *, allow_thinking=True):
+    mode, thinking, limit = (
+        choose_thinking(instruction, text) if allow_thinking else ("fast", False, 160)
+    )
     suffix = (
         compact(instruction)
         + "\nTranscribed user request: "
