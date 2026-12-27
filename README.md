@@ -116,6 +116,13 @@ For a continuous voice session, use an isolated desktop and headphones.
 .\bin\skydrift.exe @network --session work --live --video --microphone --speak
 ~~~
 
+Or launch the loopback web dashboard (`http://127.0.0.1:18936`) with live desktop
+preview, voice/text controls, and per-step timing telemetry:
+
+~~~powershell
+.\bin\skydrift.exe @network --ui --video --microphone --speak
+~~~
+
 Press Esc or move the pointer to interrupt input. Verify the outcome in the
 application. Stopping the client leaves previous actions in place. Nearby
 speech can trigger actions. Video shares the entire display until you close

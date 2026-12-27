@@ -111,14 +111,57 @@ func shortcut(combo string) (err error) {
 	return nil
 }
 
+func firstExisting(paths ...string) string {
+	for _, p := range paths {
+		if p != "" && filepath.IsAbs(p) {
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 func launch(ctx context.Context, name, root string) error {
+	name = strings.ToLower(strings.TrimSpace(name))
 	office := filepath.Join(os.Getenv("ProgramFiles"), "Microsoft Office", "root", "Office16")
-	edge := filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe")
+	edge := firstExisting(
+		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
+	)
+	chrome := firstExisting(
+		filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe"),
+		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Google", "Chrome", "Application", "chrome.exe"),
+		filepath.Join(os.Getenv("LocalAppData"), "Google", "Chrome", "Application", "chrome.exe"),
+	)
+	firefox := firstExisting(
+		filepath.Join(os.Getenv("ProgramFiles"), "Mozilla Firefox", "firefox.exe"),
+		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Mozilla Firefox", "firefox.exe"),
+	)
+	vscode := firstExisting(
+		filepath.Join(os.Getenv("LocalAppData"), "Programs", "Microsoft VS Code", "Code.exe"),
+		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft VS Code", "Code.exe"),
+	)
 	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	explorer := filepath.Join(os.Getenv("SystemRoot"), "explorer.exe")
+	browserArgs := []string{edge, "--new-window"}
+	if chrome != "" {
+		browserArgs = []string{chrome, "--new-window"}
+	}
 	choices := map[string][]string{
-		"excel": {filepath.Join(office, "EXCEL.EXE"), "/x"}, "word": {filepath.Join(office, "WINWORD.EXE"), "/w"}, "powerpoint": {filepath.Join(office, "POWERPNT.EXE"), "/n"},
-		"edge":  {edge, "--inprivate", "--new-window", "--no-first-run", "--user-data-dir=" + filepath.Join(root, "edge-profile"), "about:blank"},
-		"paint": {filepath.Join(system, "mspaint.exe")}, "calculator": {filepath.Join(system, "calc.exe")}, "notepad": {filepath.Join(system, "notepad.exe")},
+		"excel":      {filepath.Join(office, "EXCEL.EXE"), "/x"},
+		"word":       {filepath.Join(office, "WINWORD.EXE"), "/w"},
+		"powerpoint": {filepath.Join(office, "POWERPNT.EXE"), "/n"},
+		"edge":       {edge, "--new-window"},
+		"chrome":     {chrome, "--new-window"},
+		"firefox":    {firefox, "-new-window"},
+		"browser":    browserArgs,
+		"vscode":     {vscode},
+		"code":       {vscode},
+		"explorer":   {explorer},
+		"paint":      {filepath.Join(system, "mspaint.exe")},
+		"calculator": {filepath.Join(system, "calc.exe")},
+		"notepad":    {filepath.Join(system, "notepad.exe")},
 	}
 	args := choices[name]
 	if len(args) == 0 || !filepath.IsAbs(args[0]) {

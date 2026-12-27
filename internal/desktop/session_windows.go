@@ -33,16 +33,35 @@ type checkpoint struct {
 	Typed      int
 }
 
+type StepMetrics struct {
+	Step      int     `json:"step"`
+	Action    string  `json:"action"`
+	Tool      string  `json:"tool,omitempty"`
+	Points    []int   `json:"points,omitempty"`
+	CaptureMs float64 `json:"capture_ms"`
+	SSIMMs    float64 `json:"ssim_ms,omitempty"`
+	SSIMHit   bool    `json:"ssim_hit,omitempty"`
+	RPCMs     float64 `json:"rpc_ms"`
+	ExecMs    float64 `json:"exec_ms"`
+	TotalMs   float64 `json:"total_ms"`
+	Pipeline  bool    `json:"pipeline,omitempty"`
+}
+
 type Options struct {
 	video                                          *videoSource
 	control                                        *controlPool
 	freeze                                         *atomic.Bool
+	micMuted                                       *atomic.Bool
+	onMic                                          func(rms float64, voiced bool)
+	onEvent                                        func(map[string]any)
+	onVideo                                        func(*videoSource)
 	Network                                        Network
 	Goal, PCM, Session, Start, Remember, ForgetKey string
 	Audio                                          []byte
 	Live, Keyboard, Resume, Video                  bool
 	Steps, Delay                                   int
 	Progress                                       func(string)
+	OnStep                                         func(StepMetrics)
 }
 
 var validName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)

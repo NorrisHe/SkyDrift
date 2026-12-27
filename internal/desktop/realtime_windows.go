@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,7 @@ type response struct {
 type result struct {
 	id, status string
 	action     string
+	step       *StepMetrics
 	err        error
 }
 
@@ -62,6 +64,9 @@ type session struct {
 	voices            chan voiceResult
 	stopSpeech        context.CancelFunc
 	playback          sync.Mutex
+	turnOrigin        time.Time
+	lastStepAt        time.Time
+	t1Ms              float64
 }
 
 func (s *session) say(r *response, phase, text string) {
@@ -121,7 +126,14 @@ func (s *session) finish(status, reason string) {
 	if (r.Mode == "immediate" || r.Mode == "async") && reason != "barge_in" && reason != "replaced" && reason != "disconnected" {
 		s.say(r, "result", text)
 	}
-	s.emit("response.done", message{"response": r})
+	doneMsg := message{"response": r}
+	if !s.turnOrigin.IsZero() {
+		doneMsg["t2_ms"] = math.Round(float64(time.Since(s.turnOrigin).Microseconds())/100.0) / 10.0
+		if s.t1Ms > 0 {
+			doneMsg["t1_ms"] = s.t1Ms
+		}
+	}
+	s.emit("response.done", doneMsg)
 }
 
 func (s *session) handle(e event) error {
@@ -188,14 +200,20 @@ func (s *session) handle(e event) error {
 		if mode == "async" {
 			s.say(r, "acknowledgement", "任务已接收，完成后会自动回复。")
 		}
+		if s.turnOrigin.IsZero() {
+			s.turnOrigin = time.Now()
+		}
+		s.lastStepAt = time.Time{}
+		s.t1Ms = 0
 		opt := s.opt
 		opt.Goal = e.Response.Input
 		opt.Audio = e.Audio
 		opt.Resume = resume
 		opt.freeze = &s.frozen
-		opt.Progress = func(raw string) {
+		opt.OnStep = func(m StepMetrics) {
+			cp := m
 			select {
-			case s.done <- result{id: r.ID, status: "progress", action: raw}:
+			case s.done <- result{id: r.ID, status: "progress", action: m.Action, step: &cp}:
 			case <-ctx.Done():
 			}
 		}
@@ -259,6 +277,7 @@ func (s *session) listen() {
 	hint := new(atomic.Int32)
 	var preview *atomic.Pointer[string]
 	var pin int64
+	micBlocks := 0
 	cancelSpec := func() {
 		if spec != nil {
 			spec.cancel()
@@ -292,8 +311,21 @@ func (s *session) listen() {
 			}
 		}
 		clean, voice := data, false
+		var rms float64
 		if s.mic {
 			clean, voice = proc.block(raw[:], ref[:], d.turn != nil)
+			var power float64
+			for _, v := range raw {
+				power += float64(v) * float64(v)
+			}
+			rms = math.Sqrt(power / 160)
+			if s.opt.micMuted != nil && s.opt.micMuted.Load() {
+				voice = false
+			}
+			micBlocks++
+			if s.opt.onMic != nil && micBlocks%10 == 0 {
+				s.opt.onMic(rms, voice)
+			}
 		} else {
 			var power float64
 			for _, v := range raw {
@@ -383,7 +415,7 @@ func (s *session) listen() {
 						}
 					}
 					cancel()
-					ch <- voiceResult{intent, pcmSnap, err, id}
+					ch <- voiceResult{intent: intent, pcm: pcmSnap, err: err, version: id}
 				}(snap, id, active, speech)
 			}
 			continue
@@ -397,7 +429,9 @@ func (s *session) listen() {
 			s.emit("input_audio_buffer.discarded", message{})
 			continue
 		}
-		s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32})
+		vadTarget := endpointBlocks(quietBlocks, int(hint.Load())) * 10
+		stoppedAt := time.Now()
+		s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32, "vad_ms": vadTarget})
 		id := version.Load()
 		sid := speech
 		readySpec := spec
@@ -413,6 +447,7 @@ func (s *session) listen() {
 			} else {
 				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 				defer cancel()
+				intentStart := time.Now()
 				var intent string
 				var err error
 				if s.opt.control != nil {
@@ -425,7 +460,12 @@ func (s *session) listen() {
 						intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
 					}
 				}
-				res = voiceResult{intent, pcm, err, id}
+				res = voiceResult{intent, pcm, err, id, stoppedAt, float64(time.Since(intentStart).Microseconds()) / 1000.0, vadTarget}
+			}
+			if res.stoppedAt.IsZero() {
+				res.stoppedAt = stoppedAt
+				res.vadTargetMs = vadTarget
+				res.intentMs = float64(time.Since(stoppedAt).Microseconds()) / 1000.0
 			}
 			if version.Load() != id {
 				return
@@ -439,10 +479,13 @@ func (s *session) listen() {
 }
 
 type voiceResult struct {
-	intent  string
-	pcm     []byte
-	err     error
-	version uint64
+	intent      string
+	pcm         []byte
+	err         error
+	version     uint64
+	stoppedAt   time.Time
+	intentMs    float64
+	vadTargetMs int
 }
 
 func (s *session) route(v voiceResult) error {
@@ -457,7 +500,7 @@ func (s *session) route(v voiceResult) error {
 		s.finish("paused", "intent unavailable")
 		return v.err
 	}
-	s.emit("input_audio_buffer.committed", message{"intent": v.intent})
+	s.emit("input_audio_buffer.committed", message{"intent": v.intent, "intent_ms": math.Round(v.intentMs*10) / 10, "vad_ms": v.vadTargetMs})
 	e := event{ID: rand.Text(), Type: "response.create"}
 	switch v.intent {
 	case "BACKCHANNEL", "IGNORE":
@@ -469,6 +512,7 @@ func (s *session) route(v voiceResult) error {
 		return s.opt.Control("cancel")
 	case "TASK":
 		s.finish("paused", "barge_in")
+		s.turnOrigin = v.stoppedAt
 		e.Audio = v.pcm
 		return s.handle(e)
 	case "RESUME":
@@ -494,6 +538,9 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 		if err != nil {
 			return err
 		}
+		if o.onVideo != nil {
+			o.onVideo(o.video)
+		}
 	}
 	if o.Network.check() == nil {
 		o.control = newControlPool(o.Network)
@@ -513,7 +560,11 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 		m["type"] = kind
 		m["event_id"] = rand.Text()
 		m["sequence_number"] = seq
-		if enc.Encode(m) != nil {
+		m["ts_ms"] = time.Now().UnixMilli()
+		if o.onEvent != nil {
+			o.onEvent(m)
+		}
+		if out != nil && enc.Encode(m) != nil {
 			cancel()
 		}
 	}
@@ -577,7 +628,33 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 				switch {
 				case res.status == "progress":
 					s.active.Steps++
-					s.emit("response.progress", message{"response_id": res.id, "action": res.action})
+					now := time.Now()
+					prog := message{"response_id": res.id, "action": res.action, "step": s.active.Steps}
+					if res.step != nil {
+						prog["tool"] = res.step.Tool
+						if len(res.step.Points) == 2 {
+							prog["points"] = res.step.Points
+						}
+						prog["capture_ms"] = math.Round(res.step.CaptureMs*10) / 10
+						prog["rpc_ms"] = math.Round(res.step.RPCMs*10) / 10
+						prog["exec_ms"] = math.Round(res.step.ExecMs*10) / 10
+						prog["total_ms"] = math.Round(res.step.TotalMs*10) / 10
+						if res.step.SSIMHit {
+							prog["ssim_hit"] = true
+							prog["ssim_ms"] = math.Round(res.step.SSIMMs*10) / 10
+						}
+						if res.step.Pipeline {
+							prog["pipeline"] = true
+						}
+					}
+					if s.active.Steps == 1 && !s.turnOrigin.IsZero() {
+						s.t1Ms = math.Round(float64(now.Sub(s.turnOrigin).Microseconds())/100.0) / 10.0
+						prog["t1_ms"] = s.t1Ms
+					} else if !s.lastStepAt.IsZero() {
+						prog["step_gap_ms"] = math.Round(float64(now.Sub(s.lastStepAt).Microseconds())/100.0) / 10.0
+					}
+					s.lastStepAt = now
+					s.emit("response.progress", prog)
 				case res.err != nil:
 					s.finish("paused", res.err.Error())
 				case res.status == "model_done":
