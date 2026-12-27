@@ -210,3 +210,40 @@ func TestResolveSystemAppFindsPaintAndNotepad(t *testing.T) {
 		t.Fatal("expected resolveSystemApp to locate mspaint.exe across System32 and WindowsApps")
 	}
 }
+
+func TestIntentPayloadAndWaterfallDetails(t *testing.T) {
+	intent, code, tr := parseIntentPayload("TASK|40|打开浏览器。", true)
+	if intent != "TASK" || code != "40" || tr != "打开浏览器。" {
+		t.Fatalf("unexpected adaptive parse: %q %q %q", intent, code, tr)
+	}
+	intent, code, tr = parseIntentPayload("IGNORE||哈哈", false)
+	if intent != "IGNORE" || code != "" || tr != "哈哈" {
+		t.Fatalf("unexpected non-adaptive parse: %q %q %q", intent, code, tr)
+	}
+	intent, code, tr = parseIntentPayload("TASK", false)
+	if intent != "TASK" || code != "" || tr != "" {
+		t.Fatalf("unexpected legacy parse: %q %q %q", intent, code, tr)
+	}
+
+	s := newUIState(UIConfig{Session: "local"})
+	s.applyEvent(map[string]any{
+		"type": "input_audio_buffer.committed", "intent": "TASK", "transcript": "返回，返回。",
+		"intent_ms": 95.0, "vad_ms": 400.0,
+	})
+	s.applyEvent(map[string]any{
+		"type": "response.progress", "step": 1, "action": `["key","alt+left"]`, "tool": "key",
+		"transcript": "返回，返回。", "window": "Google Chrome (pid=100)",
+		"capture_ms": 12.0, "rpc_ms": 620.0, "exec_ms": 4.0, "total_ms": 636.0, "t1_ms": 810.0, "ssim_hit": true,
+	})
+	if len(s.waterfall) != 2 {
+		t.Fatalf("expected 2 waterfall items, got %d", len(s.waterfall))
+	}
+	actRow := s.waterfall[0]
+	if actRow.Kind != "action" || actRow.Transcript != "返回，返回。" || actRow.Action != `["key","alt+left"]` || actRow.Window != "Google Chrome (pid=100)" || len(actRow.Tags) != 1 || actRow.Tags[0] != "SSIM" || actRow.ID == 0 {
+		t.Fatalf("unexpected action waterfall row: %+v", actRow)
+	}
+	intRow := s.waterfall[1]
+	if intRow.Kind != "intent" || intRow.Transcript != "返回，返回。" || intRow.Intent != "TASK" {
+		t.Fatalf("unexpected intent waterfall row: %+v", intRow)
+	}
+}

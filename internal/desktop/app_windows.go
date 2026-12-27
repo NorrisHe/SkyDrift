@@ -285,9 +285,18 @@ type wfSegJSON struct {
 }
 
 type wfRowJSON struct {
-	Label string      `json:"label"`
-	Segs  []wfSegJSON `json:"segs"`
-	Total float64     `json:"total"`
+	ID         int         `json:"id"`
+	TS         string      `json:"ts"`
+	Kind       string      `json:"kind"`
+	Label      string      `json:"label"`
+	Segs       []wfSegJSON `json:"segs"`
+	Total      float64     `json:"total"`
+	Transcript string      `json:"transcript,omitempty"`
+	Action     string      `json:"action,omitempty"`
+	Intent     string      `json:"intent,omitempty"`
+	Window     string      `json:"window,omitempty"`
+	Tags       []string    `json:"tags,omitempty"`
+	T1Ms       float64     `json:"t1Ms,omitempty"`
 }
 
 type logEntryJSON struct {
@@ -338,6 +347,7 @@ type uiSnapshot struct {
 	muted       bool
 	cfg         UIConfig
 	hudHover    string
+	wfSeq       int
 	waterfall   []wfRowJSON
 	logs        []logEntryJSON
 }
@@ -410,9 +420,14 @@ func (s *uiState) pushLogLocked(level, text string) {
 }
 
 func (s *uiState) pushBarLocked(row wfRowJSON) {
+	s.wfSeq++
+	row.ID = s.wfSeq
+	if row.TS == "" {
+		row.TS = time.Now().Format("15:04:05.000")
+	}
 	s.waterfall = append([]wfRowJSON{row}, s.waterfall...)
-	if len(s.waterfall) > 24 {
-		s.waterfall = s.waterfall[:24]
+	if len(s.waterfall) > 32 {
+		s.waterfall = s.waterfall[:32]
 	}
 }
 
@@ -442,6 +457,7 @@ func (s *uiState) applyEvent(m map[string]any) {
 		s.statusText = fmt.Sprintf("语音结束 %.0fms · 判定意图中", dur)
 	case "input_audio_buffer.committed":
 		intent, _ := m["intent"].(string)
+		transcript, _ := m["transcript"].(string)
 		s.intent = intent
 		s.intentMs = numField(m, "intent_ms")
 		if v := numField(m, "vad_ms"); v > 0 {
@@ -450,25 +466,41 @@ func (s *uiState) applyEvent(m map[string]any) {
 		if intent == "TASK" {
 			s.phase = "ACTING"
 			s.accentColor = colRGB(56, 189, 248)
-			s.statusText = "意图 TASK · 生成桌面动作中"
+			if transcript != "" {
+				s.statusText = "TASK · " + transcript
+			} else {
+				s.statusText = "意图 TASK · 生成桌面动作中"
+			}
 		} else {
 			s.phase = "IDLE"
 			s.accentColor = colRGB(16, 232, 164)
 			s.statusText = "意图 " + intent
 		}
 		s.pushBarLocked(wfRowJSON{
-			Label: "Intent · " + intent,
+			Kind:       "intent",
+			Label:      "Intent · " + intent,
+			Intent:     intent,
+			Transcript: transcript,
 			Segs: []wfSegJSON{
 				{Name: "VAD", Cls: "s-vad", Ms: s.vadMs},
 				{Name: "Intent RPC", Cls: "s-intent", Ms: s.intentMs},
 			},
 			Total: s.vadMs + s.intentMs,
 		})
-		s.pushLogLocked("vio", fmt.Sprintf("意图=%s  VAD=%.0fms  Intent=%.0fms", intent, s.vadMs, s.intentMs))
+		asrNote := ""
+		if transcript != "" {
+			asrNote = fmt.Sprintf("  ASR=%q", transcript)
+		}
+		s.pushLogLocked("vio", fmt.Sprintf("意图=%s%s  VAD=%.0fms  Intent=%.0fms", intent, asrNote, s.vadMs, s.intentMs))
 	case "response.created":
 		if r, ok := m["response"].(*response); ok && r != nil {
 			s.activeID = r.ID
-			s.pushLogLocked("act", "任务已创建 id="+r.ID)
+			tr, _ := m["transcript"].(string)
+			if tr != "" {
+				s.pushLogLocked("act", fmt.Sprintf("任务已创建 id=%s ASR=%q", r.ID, tr))
+			} else {
+				s.pushLogLocked("act", "任务已创建 id="+r.ID)
+			}
 		}
 		s.steps = 0
 		s.phase = "ACTING"
@@ -480,12 +512,14 @@ func (s *uiState) applyEvent(m map[string]any) {
 		act, _ := m["action"].(string)
 		tool, _ := m["tool"].(string)
 		winName, _ := m["window"].(string)
+		transcript, _ := m["transcript"].(string)
 		capMs := numField(m, "capture_ms")
 		rpcMs := numField(m, "rpc_ms")
 		execMs := numField(m, "exec_ms")
 		totMs := numField(m, "total_ms")
-		if t1 := numField(m, "t1_ms"); t1 > 0 {
-			s.t1Ms = t1
+		t1Val := numField(m, "t1_ms")
+		if t1Val > 0 {
+			s.t1Ms = t1Val
 		}
 		ssimHit, _ := m["ssim_hit"].(bool)
 		pipeHit, _ := m["pipeline"].(bool)
@@ -496,18 +530,27 @@ func (s *uiState) applyEvent(m map[string]any) {
 			}
 		}
 		s.statusText = fmt.Sprintf("#%d %s", step, act)
+		var tags []string
 		tag := ""
 		if ssimHit {
+			tags = append(tags, "SSIM")
 			tag += " [SSIM]"
 		}
 		if pipeHit {
+			tags = append(tags, "PIPE")
 			tag += " [PIPE]"
 		}
 		if winName != "" {
 			tag += " win=" + winName
 		}
 		s.pushBarLocked(wfRowJSON{
-			Label: fmt.Sprintf("#%d %s", step, tool),
+			Kind:       "action",
+			Label:      fmt.Sprintf("#%d %s", step, tool),
+			Transcript: transcript,
+			Action:     act,
+			Window:     winName,
+			Tags:       tags,
+			T1Ms:       t1Val,
 			Segs: []wfSegJSON{
 				{Name: "Capture/SSIM", Cls: "s-cap", Ms: capMs},
 				{Name: "VLM RPC", Cls: "s-rpc", Ms: rpcMs},

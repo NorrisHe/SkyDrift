@@ -479,20 +479,122 @@
     gap: 8px;
   }
 
-  /* Waterfall Rows */
-  .wf-row {
-    display: grid;
-    grid-template-columns: 142px minmax(0, 1fr) 64px;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 8px;
-    border-radius: 8px;
+  /* Waterfall Rows + Expandable Detail Drawer */
+  .wf-item {
+    border-radius: 9px;
     background: rgba(255, 255, 255, 0.018);
     border: 1px solid transparent;
     transition: background .18s, border-color .18s;
-    animation: slideIn .34s var(--spring) both;
+    overflow: hidden;
   }
-  .wf-row:hover { background: rgba(255, 255, 255, 0.045); border-color: var(--border); }
+  .wf-item:hover { background: rgba(255, 255, 255, 0.04); border-color: var(--border); }
+  .wf-item.open {
+    background: rgba(15, 23, 36, 0.72);
+    border-color: rgba(56, 189, 248, 0.32);
+  }
+  .wf-row {
+    display: grid;
+    grid-template-columns: 14px 134px minmax(0, 1fr) 64px;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .wf-caret {
+    font-size: 10px;
+    color: var(--muted);
+    transition: transform .18s ease, color .18s ease;
+    text-align: center;
+  }
+  .wf-item.open .wf-caret {
+    transform: rotate(90deg);
+    color: var(--ice);
+  }
+  .wf-detail {
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    padding: 10px 12px;
+    background: rgba(6, 10, 16, 0.65);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .wf-kv {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+  }
+  .wf-k {
+    font: 600 10.5px var(--font-mono);
+    color: var(--muted);
+    text-transform: uppercase;
+    padding-top: 2px;
+  }
+  .wf-v {
+    color: #e6edf5;
+    word-break: break-word;
+    line-height: 1.45;
+  }
+  .wf-asr {
+    color: #c4b5fd;
+    background: rgba(167, 139, 250, 0.1);
+    border: 1px solid rgba(167, 139, 250, 0.24);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12.5px;
+  }
+  .wf-code-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .wf-code {
+    flex: 1;
+    min-width: 0;
+    font: 500 11.5px var(--font-mono);
+    color: #7dd3fc;
+    background: rgba(10, 18, 28, 0.92);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    border-radius: 6px;
+    padding: 6px 8px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 140px;
+    overflow: auto;
+  }
+  .wf-copy {
+    flex-shrink: 0;
+    padding: 4px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: #cbd5e1;
+    font: 500 10.5px var(--font-mono);
+    cursor: pointer;
+  }
+  .wf-copy:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.45); color: #fff; }
+  .wf-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .wf-chip {
+    font: 600 10.5px var(--font-mono);
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    color: #cbd5e1;
+  }
+  .wf-chip.hit { background: rgba(16, 232, 164, 0.12); border-color: rgba(16, 232, 164, 0.35); color: var(--emerald); }
+  .wf-chip.seg-vad { border-color: rgba(167, 139, 250, 0.4); color: #d8b4fe; }
+  .wf-chip.seg-intent { border-color: rgba(244, 114, 182, 0.4); color: #f9a8d4; }
+  .wf-chip.seg-cap { border-color: rgba(251, 191, 36, 0.4); color: #fde68a; }
+  .wf-chip.seg-rpc { border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc; }
+  .wf-chip.seg-exec { border-color: rgba(16, 232, 164, 0.4); color: #6ee7b7; }
   .wf-lbl {
     font: 500 11.5px var(--font-mono);
     color: #d7e1ec;
@@ -980,22 +1082,91 @@ function collectSettings() {
   return cfg;
 }
 
+const expandedWfIds = new Set();
+let lastWaterfallItems = [];
+
+function escHTML(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function segChipClass(cls) {
+  return ({
+    "s-vad": "seg-vad",
+    "s-intent": "seg-intent",
+    "s-cap": "seg-cap",
+    "s-rpc": "seg-rpc",
+    "s-exec": "seg-exec",
+  })[cls] || "";
+}
+
 function renderWaterfall(items) {
+  lastWaterfallItems = items || [];
   const el = $("waterfallList");
-  if (!items || !items.length) {
-    el.innerHTML = '<div class="empty">发起语音或文字指令后，这里以动画形式实时拆解每轮与每步的毫秒耗时。</div>';
+  if (!lastWaterfallItems.length) {
+    expandedWfIds.clear();
+    el.innerHTML = '<div class="empty">发起语音或文字指令后，这里实时拆解每轮与每步耗时；点击任意一条可查看 ASR 识别与输出 Action 详情。</div>';
     return;
   }
-  el.innerHTML = items.map((row) => {
+  el.innerHTML = lastWaterfallItems.map((row, idx) => {
+    const id = row.id || idx + 1;
+    const isOpen = expandedWfIds.has(id);
     const scale = Math.max(1200, row.total || 0);
     const segs = (row.segs || []).filter((x) => x.ms > 0).map((seg) => {
       const pct = Math.max(3, (seg.ms / scale) * 100);
       const txt = pct > 11 ? Math.round(seg.ms) : "";
-      return `<div class="wf-seg ${seg.cls}" style="width:${pct.toFixed(1)}%" title="${seg.name}: ${seg.ms.toFixed(1)} ms">${txt}</div>`;
+      return `<div class="wf-seg ${seg.cls}" style="width:${pct.toFixed(1)}%" title="${escHTML(seg.name)}: ${seg.ms.toFixed(1)} ms">${txt}</div>`;
     }).join("");
-    return `<div class="wf-row"><div class="wf-lbl" title="${row.label}">${row.label}</div><div class="wf-track">${segs}</div><div class="wf-tot">${Math.round(row.total)} ms</div></div>`;
+    let detailHTML = "";
+    if (isOpen) {
+      const chips = [];
+      if (row.ts) chips.push(`<span class="wf-chip">${escHTML(row.ts)}</span>`);
+      if (row.intent) chips.push(`<span class="wf-chip">Intent: ${escHTML(row.intent)}</span>`);
+      (row.tags || []).forEach((t) => chips.push(`<span class="wf-chip hit">${escHTML(t)}</span>`));
+      if (row.t1Ms > 0) chips.push(`<span class="wf-chip hit">T1 ${Math.round(row.t1Ms)} ms</span>`);
+      (row.segs || []).forEach((seg) => {
+        chips.push(`<span class="wf-chip ${segChipClass(seg.cls)}">${escHTML(seg.name)} ${seg.ms.toFixed(1)} ms</span>`);
+      });
+      const rows = [];
+      const asrText = row.transcript ? escHTML(row.transcript) : '<span style="color:var(--muted)">(无语音文本 / 静音)</span>';
+      rows.push(`<div class="wf-kv"><div class="wf-k">ASR 识别</div><div class="wf-v"><div class="wf-asr">${asrText}</div></div></div>`);
+      if (row.action) {
+        rows.push(`<div class="wf-kv"><div class="wf-k">输出 Action</div><div class="wf-v"><div class="wf-code-wrap"><div class="wf-code">${escHTML(row.action)}</div><button class="wf-copy" data-copy-id="${id}">复制</button></div></div></div>`);
+      }
+      if (row.window) {
+        rows.push(`<div class="wf-kv"><div class="wf-k">目标窗口</div><div class="wf-v">${escHTML(row.window)}</div></div>`);
+      }
+      rows.push(`<div class="wf-kv"><div class="wf-k">耗时拆解</div><div class="wf-v"><div class="wf-meta-row">${chips.join("")}</div></div></div>`);
+      detailHTML = `<div class="wf-detail">${rows.join("")}</div>`;
+    }
+    return `<div class="wf-item${isOpen ? " open" : ""}" data-wf-id="${id}"><div class="wf-row" data-toggle-id="${id}"><span class="wf-caret">▸</span><div class="wf-lbl" title="${escHTML(row.label)}">${escHTML(row.label)}</div><div class="wf-track">${segs}</div><div class="wf-tot">${Math.round(row.total)} ms</div></div>${detailHTML}</div>`;
   }).join("");
 }
+
+$("waterfallList").addEventListener("click", (e) => {
+  const copyBtn = e.target.closest("[data-copy-id]");
+  if (copyBtn) {
+    e.stopPropagation();
+    const id = Number(copyBtn.dataset.copyId);
+    const row = lastWaterfallItems.find((r, i) => (r.id || i + 1) === id);
+    if (row && row.action && navigator.clipboard) {
+      navigator.clipboard.writeText(row.action).then(() => toast("已复制 Action JSON")).catch(() => {});
+    }
+    return;
+  }
+  const toggle = e.target.closest("[data-toggle-id]");
+  if (!toggle) return;
+  const id = Number(toggle.dataset.toggleId);
+  if (expandedWfIds.has(id)) {
+    expandedWfIds.delete(id);
+  } else {
+    expandedWfIds.add(id);
+  }
+  renderWaterfall(lastWaterfallItems);
+});
 
 function renderLogs(items) {
   const el = $("logList");

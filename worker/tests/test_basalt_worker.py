@@ -371,3 +371,31 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(worker, "chat", chat_mock):
             await worker.classify("第一个用户。", False)
         self.assertNotIn("recent_task", chat_mock.await_args.args[1])
+
+    def test_normalize_action_handles_wrappers_and_repeated_output(self):
+        self.assertEqual(
+            worker.normalize_action('```json\n["key","alt+left"]\n```'),
+            '["key","alt+left"]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["key","alt","left"]'),
+            '["key","alt+left"]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["back"]'),
+            '["key","alt+left"]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["click",18,52]\n["click",18,52]'),
+            '["click",18,52]',
+        )
+        self.assertEqual(
+            worker.normalize_action('[["click",18,52],["click",18,52]]'),
+            '["click",18,52]',
+        )
+        self.assertEqual(
+            worker.normalize_action('{"action":"click","x":18,"y":52}'),
+            '["click",18,52]',
+        )
+        self.assertIsNone(worker.normalize_action('["unknown", 1]'))
+        self.assertIsNone(worker.normalize_action("not json"))

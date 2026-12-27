@@ -29,6 +29,7 @@ If pointer actions are allowed, click an input before typing unless focus is con
 To open an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), use ["launch","..."] directly instead of clicking icons or buttons.
 When asked to highlight, circle, draw, point out, annotate, or explain UI on screen without clicking, use ["annotate",{...}] and ["clear"].
 For long writing tasks, write complete paragraphs cleanly in ["type","..."]; to rename a character or word across a document, prefer Find & Replace (["key","ctrl+h"]).
+Repeated spoken words for emphasis (e.g. "返回，返回") mean a single action.
 For searches, join spoken initials into the conventional product spelling. Verify
 the search result and open the matching page before declaring success.
 When unsafe or finished return ["done"]. Use normalized coordinates 0..1000."""
@@ -482,7 +483,8 @@ async def intent(a: Audio):
         (time.monotonic() - t0) * 1000,
         text,
     )
-    return f"{label}|{ep}" if a.adaptive else label
+    clean = " ".join((text or "").split())
+    return f"{label}|{ep}|{clean}" if a.adaptive else f"{label}||{clean}"
 
 
 async def classify(text, active):
@@ -769,6 +771,76 @@ def spoken_terms(text):
     return text
 
 
+def normalize_action(raw):
+    """Parse and normalize a single valid action JSON array, or return None."""
+    s = (raw or "").strip()
+    if s.startswith("```") and s.endswith("```") and len(s) >= 6:
+        body = s[3:-3].strip()
+        if body[:4].lower() == "json":
+            body = body[4:].strip()
+        s = body
+    if not s:
+        return None
+    try:
+        val, _ = json.JSONDecoder().raw_decode(s)
+    except ValueError:
+        return None
+    # Unwrap nested list-of-actions (e.g. [["key","alt+left"], ...]) to the first step.
+    while isinstance(val, list) and val and isinstance(val[0], list):
+        val = val[0]
+    if isinstance(val, dict):
+        name = str(val.get("action") or val.get("type") or "").strip().lower()
+        if name in ("click", "double", "right"):
+            coords = (
+                val.get("coords")
+                or val.get("point")
+                or val.get("position")
+                or val.get("coordinates")
+            )
+            if isinstance(coords, list) and len(coords) == 2:
+                val = [name, coords[0], coords[1]]
+            elif "x" in val and "y" in val:
+                val = [name, val["x"], val["y"]]
+        elif name == "key" and "key" in val:
+            val = ["key", val["key"]]
+        elif name == "type" and "text" in val:
+            val = ["type", val["text"]]
+        elif name == "launch" and ("app" in val or "name" in val):
+            val = ["launch", val.get("app") or val.get("name")]
+        elif name == "scroll":
+            amt = val.get("notches", val.get("amount", val.get("delta")))
+            if amt is not None:
+                val = ["scroll", amt]
+        elif name == "wait" and "seconds" in val:
+            val = ["wait", val["seconds"]]
+        elif name == "remember" and "text" in val:
+            val = ["remember", val["text"]]
+        elif name == "annotate":
+            val = [
+                "annotate",
+                val.get("spec") if isinstance(val.get("spec"), dict) else val,
+            ]
+        elif name in ("done", "clear"):
+            val = [name]
+    if not isinstance(val, list) or not val or not isinstance(val[0], str):
+        return None
+    tool = val[0].strip().lower()
+    val[0] = tool
+    # Normalize common browser back / split key combinations into a single key action.
+    if tool in ("back", "go_back", "browser_back") and len(val) == 1:
+        val = ["key", "alt+left"]
+        tool = "key"
+    elif (
+        tool == "key"
+        and 3 <= len(val) <= 4
+        and all(isinstance(x, str) and x.strip() for x in val[1:])
+    ):
+        val = ["key", "+".join(x.strip().lower() for x in val[1:])]
+    if ARITY.get(tool) != len(val) - 1:
+        return None
+    return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
+
+
 async def generate(instruction, text, image, *, allow_thinking=True):
     mode, thinking, limit = (
         choose_thinking(instruction, text) if allow_thinking else ("fast", False, 160)
@@ -806,16 +878,8 @@ async def generate(instruction, text, image, *, allow_thinking=True):
             thinking=use_think,
         )
         truncated = finish == "length"
-        try:
-            result = json.loads(raw)
-        except ValueError:
-            continue
-        if (
-            isinstance(result, list)
-            and result
-            and isinstance(result[0], str)
-            and ARITY.get(result[0]) == len(result) - 1
-        ):
+        normalized = normalize_action(raw)
+        if normalized is not None:
             if use_think or attempt:
                 log.info(
                     "generate mode=%s think=%s think_toks=%d attempt=%d",
@@ -824,5 +888,11 @@ async def generate(instruction, text, image, *, allow_thinking=True):
                     think_toks,
                     attempt,
                 )
-            return raw
+            return normalized
+        log.warning(
+            "rejected action attempt=%d finish=%s raw=%r",
+            attempt,
+            finish,
+            raw[:240],
+        )
     raise HTTPException(502, "invalid action JSON")

@@ -67,6 +67,7 @@ type session struct {
 	turnOrigin        time.Time
 	lastStepAt        time.Time
 	t1Ms              float64
+	lastTranscript    string
 }
 
 func (s *session) say(r *response, phase, text string) {
@@ -196,7 +197,10 @@ func (s *session) handle(e event) error {
 		}
 		s.active = r
 		s.latest = r
-		s.emit("response.created", message{"response": r, "request_id": e.ID})
+		if strings.TrimSpace(e.Response.Input) != "" {
+			s.lastTranscript = strings.TrimSpace(e.Response.Input)
+		}
+		s.emit("response.created", message{"response": r, "request_id": e.ID, "transcript": s.lastTranscript})
 		if mode == "async" {
 			s.say(r, "acknowledgement", "任务已接收，完成后会自动回复。")
 		}
@@ -393,23 +397,25 @@ func (s *session) listen() {
 				active := s.busy.Load()
 				target := hint
 				go func(pcmSnap []byte, id uint64, active bool, sid string) {
-					intent, err := s.opt.control.ask(ctx, Turn{Adaptive: s.mic, PCM: pcmSnap, Active: active, Speech: sid})
-					if s.mic && err == nil {
-						var code string
-						intent, code, _ = strings.Cut(intent, "|")
-						switch code {
-						case "18":
-							target.Store(18)
-						case "26":
-							target.Store(26)
-						case "40":
-							target.Store(40)
-						case "65":
-							target.Store(65)
+					rawIntent, err := s.opt.control.ask(ctx, Turn{Adaptive: s.mic, PCM: pcmSnap, Active: active, Speech: sid})
+					var intent, code, transcript string
+					if err == nil {
+						intent, code, transcript = parseIntentPayload(rawIntent, s.mic)
+						if s.mic {
+							switch code {
+							case "18":
+								target.Store(18)
+							case "26":
+								target.Store(26)
+							case "40":
+								target.Store(40)
+							case "65":
+								target.Store(65)
+							}
 						}
 					}
 					cancel()
-					ch <- voiceResult{intent: intent, pcm: pcmSnap, err: err, version: id}
+					ch <- voiceResult{intent: intent, transcript: transcript, pcm: pcmSnap, err: err, version: id}
 				}(snap, id, active, speech)
 			}
 			continue
@@ -442,19 +448,20 @@ func (s *session) listen() {
 				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 				defer cancel()
 				intentStart := time.Now()
-				var intent string
+				var rawIntent string
 				var err error
 				if s.opt.control != nil {
-					intent, err = s.opt.control.ask(ctx, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
+					rawIntent, err = s.opt.control.ask(ctx, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
 				} else {
 					ch, cerr := s.opt.Network.Connect(ctx)
 					err = cerr
 					if err == nil {
 						defer ch.Close()
-						intent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
+						rawIntent, err = Ask(ctx, ch, Turn{PCM: pcm, Active: s.busy.Load(), Speech: sid})
 					}
 				}
-				res = voiceResult{intent, pcm, err, id, stoppedAt, float64(time.Since(intentStart).Microseconds()) / 1000.0, vadTarget}
+				intent, _, transcript := parseIntentPayload(rawIntent, false)
+				res = voiceResult{intent, transcript, pcm, err, id, stoppedAt, float64(time.Since(intentStart).Microseconds()) / 1000.0, vadTarget}
 			}
 			if res.stoppedAt.IsZero() {
 				res.stoppedAt = stoppedAt
@@ -472,8 +479,27 @@ func (s *session) listen() {
 	}
 }
 
+func parseIntentPayload(raw string, adaptive bool) (intent, code, transcript string) {
+	if !strings.Contains(raw, "|") {
+		return strings.TrimSpace(raw), "", ""
+	}
+	var rest string
+	intent, rest, _ = strings.Cut(raw, "|")
+	intent = strings.TrimSpace(intent)
+	if adaptive {
+		code, transcript, _ = strings.Cut(rest, "|")
+		return intent, strings.TrimSpace(code), strings.TrimSpace(transcript)
+	}
+	if strings.HasPrefix(rest, "|") {
+		return intent, "", strings.TrimSpace(rest[1:])
+	}
+	code, transcript, _ = strings.Cut(rest, "|")
+	return intent, strings.TrimSpace(code), strings.TrimSpace(transcript)
+}
+
 type voiceResult struct {
 	intent      string
+	transcript  string
 	pcm         []byte
 	err         error
 	version     uint64
@@ -494,7 +520,12 @@ func (s *session) route(v voiceResult) error {
 		s.finish("paused", "intent unavailable")
 		return v.err
 	}
-	s.emit("input_audio_buffer.committed", message{"intent": v.intent, "intent_ms": math.Round(v.intentMs*10) / 10, "vad_ms": v.vadTargetMs})
+	s.emit("input_audio_buffer.committed", message{
+		"intent":     v.intent,
+		"transcript": v.transcript,
+		"intent_ms":  math.Round(v.intentMs*10) / 10,
+		"vad_ms":     v.vadTargetMs,
+	})
 	e := event{ID: rand.Text(), Type: "response.create"}
 	switch v.intent {
 	case "BACKCHANNEL", "IGNORE":
@@ -507,6 +538,7 @@ func (s *session) route(v voiceResult) error {
 	case "TASK":
 		s.finish("paused", "barge_in")
 		s.turnOrigin = v.stoppedAt
+		s.lastTranscript = v.transcript
 		e.Audio = v.pcm
 		return s.handle(e)
 	case "RESUME":
@@ -624,6 +656,9 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 					s.active.Steps++
 					now := time.Now()
 					prog := message{"response_id": res.id, "action": res.action, "step": s.active.Steps}
+					if s.lastTranscript != "" {
+						prog["transcript"] = s.lastTranscript
+					}
 					if res.step != nil {
 						prog["tool"] = res.step.Tool
 						if res.step.Window != "" {

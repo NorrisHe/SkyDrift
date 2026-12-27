@@ -33,7 +33,7 @@ OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash worker/run
 # 2) Vision LLM (:18932) via Basalt (stock binary works; see optional MoE patch below for lower latency on small prefills)
 basalt serve --model /path/to/Qwen4-35B-A3B-NVFP4.basalt \
   --alias qwen4-35b-a3b --host 127.0.0.1 --port 18932 \
-  --kv nvfp4 --ple-io ram --max-context 16384 --max-running 2 --vision dynamic
+  --kv nvfp4 --ple-io ram --max-context 16384 --max-running 3 --vision dynamic
 
 # 3) Python inference worker (:18934)
 python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 18934
