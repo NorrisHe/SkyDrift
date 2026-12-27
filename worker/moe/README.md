@@ -5,7 +5,7 @@ Use a trusted Linux Basalt checkout at revision
 build in build/ using CMake Unix Makefiles. Run from the Basalt root.
 
 ~~~bash
-python3 /path/to/SkyDrift/deploy/moe/build.py
+python3 /path/to/SkyDrift/worker/moe/build.py
 ~~~
 
 The script compiles temporary copies of the layout and routing units with

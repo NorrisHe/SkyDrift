@@ -36,10 +36,10 @@ a vision-capable Basalt Qwen4-35B-A3B pack. Start these processes in separate
 terminals. Keep all model endpoints on loopback.
 
 ~~~bash
-OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash deploy/run-asr.sh
+OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash worker/run-asr.sh
 basalt serve --model /path/to/Qwen4-35B-A3B-NVFP4.basalt --alias qwen4-35b-a3b --host 127.0.0.1 --port 18932 --kv nvfp4 --ple-io ram --max-context 16384 --max-running 2 --vision dynamic
 python -m pip install numpy pillow fastapi 'pydantic>=2' uvicorn av httpx 'websockets>=14'
-python -m uvicorn --app-dir deploy basalt_worker:app --host 127.0.0.1 --port 18934
+python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 18934
 ~~~
 
 Use Python 3.11+ and one worker process. Realtime mode sends PCM16LE chunks
@@ -89,9 +89,9 @@ The gateway keeps the latest utterance per active video stream so subsequent
 steps can send its SHA-256 digest over WebRTC. On a miss the client resends
 the audio. Deploy the gateway and worker together before updating clients.
 
-See [long-task replay](e2e/longtasks/README.md) for the sequential control.
+See [long-task replay](tests/e2e/README.md) for the sequential control.
 
-For an optional GB10 build, see [MoE routing](deploy/moe/README.md).
+For an optional GB10 build, see [MoE routing](worker/moe/README.md).
 
 ## Windows client
 
@@ -145,7 +145,7 @@ foreach ($package in $packages) {
 With the worker dependencies installed, run the offline tests from the repository root.
 
 ~~~bash
-python -m unittest discover -s deploy
+python -m unittest discover -s worker/tests -t worker
 ~~~
 
 ## License

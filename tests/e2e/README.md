@@ -11,8 +11,8 @@ The second mail goal sets the subject to "urgent update" and the body to
 Use synthetic fixtures only. The pages and audio are supplied separately.
 
 ~~~powershell
-go build -o bin/ahead_bridge.exe ./e2e/longtasks
-uv run --with playwright --with numpy --with pillow --with av --with httpx python e2e/longtasks/run.py bin/results.json
+go build -o bin/ahead_bridge.exe ./tests/e2e
+uv run --with playwright --with numpy --with pillow --with av --with httpx python tests/e2e/run.py bin/results.json
 ~~~
 
 An optional list of cases (mail, wiki, mine) follows the output path.

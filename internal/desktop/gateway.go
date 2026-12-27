@@ -17,9 +17,7 @@ import (
 
 	"github.com/xtaci/kcp-go/v5"
 
-	"skydrift/protocol"
-	"skydrift/transport"
-	"skydrift/transport/media"
+	"skydrift/internal/rtc"
 )
 
 type Network struct {
@@ -67,18 +65,18 @@ type Turn struct {
 
 type reply struct{ Action, Error string }
 
-func (n Network) Connect(ctx context.Context) (*media.Channel, error) {
+func (n Network) Connect(ctx context.Context) (*rtc.Channel, error) {
 	if err := n.check(); err != nil {
 		return nil, err
 	}
-	link, err := transport.Dial(n.address(n.Peer))
+	link, err := rtc.Dial(n.address(n.Peer))
 	if err != nil {
 		return nil, err
 	}
 	defer link.Close()
 	stop := context.AfterFunc(ctx, func() { link.Close() })
 	defer stop()
-	return media.OpenChannel(ctx, net.ParseIP(n.Local), link, true)
+	return rtc.OpenChannel(ctx, net.ParseIP(n.Local), link, true)
 }
 
 // controlPool keeps pre-established WebRTC/KCP control channels so /intent and
@@ -86,7 +84,7 @@ func (n Network) Connect(ctx context.Context) (*media.Channel, error) {
 type controlPool struct {
 	net    Network
 	mu     sync.Mutex
-	idle   []*media.Channel
+	idle   []*rtc.Channel
 	closed bool
 }
 
@@ -108,7 +106,7 @@ func (p *controlPool) warm(ctx context.Context) {
 	p.put(c)
 }
 
-func (p *controlPool) get(ctx context.Context) (*media.Channel, bool, error) {
+func (p *controlPool) get(ctx context.Context) (*rtc.Channel, bool, error) {
 	p.mu.Lock()
 	if n := len(p.idle); n > 0 && !p.closed {
 		c := p.idle[n-1]
@@ -121,7 +119,7 @@ func (p *controlPool) get(ctx context.Context) (*media.Channel, bool, error) {
 	return c, false, err
 }
 
-func (p *controlPool) put(c *media.Channel) {
+func (p *controlPool) put(c *rtc.Channel) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed || len(p.idle) >= 2 {
@@ -168,7 +166,7 @@ func (p *controlPool) ask(ctx context.Context, turn Turn) (string, error) {
 	return action, nil
 }
 
-func Ask(ctx context.Context, c *media.Channel, turn Turn) (string, error) {
+func Ask(ctx context.Context, c *rtc.Channel, turn Turn) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -298,15 +296,15 @@ func infer(ctx context.Context, url string, t Turn) (string, error) {
 	}
 }
 
-func serve(ctx context.Context, ip net.IP, link *transport.Link, url string) {
+func serve(ctx context.Context, ip net.IP, link *rtc.Link, url string) {
 	defer link.Close()
 	stop := context.AfterFunc(ctx, func() { link.Close() })
 	defer stop()
 	e, err := link.Receive()
-	if err != nil || e.Kind != protocol.Hello || e.Epoch != 1 {
+	if err != nil || e.Kind != rtc.Hello || e.Epoch != 1 {
 		return
 	}
-	ch, err := media.OpenChannel(ctx, ip, link, false)
+	ch, err := rtc.OpenChannel(ctx, ip, link, false)
 	if err != nil {
 		return
 	}
@@ -368,7 +366,7 @@ func (n Network) Serve(ctx context.Context) error {
 		case slots <- struct{}{}:
 			go func() {
 				defer func() { <-slots }()
-				serve(ctx, net.ParseIP(n.Local), transport.Wrap(conn), "http://127.0.0.1:18934")
+				serve(ctx, net.ParseIP(n.Local), rtc.Wrap(conn), "http://127.0.0.1:18934")
 			}()
 		default:
 			conn.Close()

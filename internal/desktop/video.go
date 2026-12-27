@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"skydrift/transport/media"
+	"skydrift/internal/rtc"
 )
 
 type videoWindow struct {
@@ -130,7 +130,7 @@ func submitPreencode(jobs chan preencodeJob, job preencodeJob) {
 	}
 }
 
-func receiveStream(ctx context.Context, ch *media.Channel, t Turn, url string) {
+func receiveStream(ctx context.Context, ch *rtc.Channel, t Turn, url string) {
 	id := t.Stream
 	if len(id) != 32 {
 		return

@@ -14,8 +14,7 @@ import (
 
 	"github.com/xtaci/kcp-go/v5"
 
-	"skydrift/transport"
-	"skydrift/transport/media"
+	"skydrift/internal/rtc"
 )
 
 func TestWebRTC(t *testing.T) {
@@ -55,7 +54,7 @@ func TestWebRTC(t *testing.T) {
 	}
 }
 
-func testChannel(t *testing.T, ctx context.Context, url string) *media.Channel {
+func testChannel(t *testing.T, ctx context.Context, url string) *rtc.Channel {
 	t.Helper()
 	listener, err := kcp.ListenWithOptions("127.0.0.1:0", nil, 0, 0)
 	if err != nil {
@@ -65,7 +64,7 @@ func testChannel(t *testing.T, ctx context.Context, url string) *media.Channel {
 	go func() {
 		conn, err := listener.Accept()
 		if err == nil {
-			serve(ctx, net.IPv4(127, 0, 0, 1), transport.Wrap(conn), url)
+			serve(ctx, net.IPv4(127, 0, 0, 1), rtc.Wrap(conn), url)
 		}
 	}()
 	n := Network{"127.0.0.1", "127.0.0.1", listener.Addr().(*net.UDPAddr).Port}
@@ -197,7 +196,7 @@ func TestControlPoolReuseAndStaleRedial(t *testing.T) {
 				return
 			}
 			dials.Add(1)
-			go serve(ctx, net.IPv4(127, 0, 0, 1), transport.Wrap(conn), worker.URL)
+			go serve(ctx, net.IPv4(127, 0, 0, 1), rtc.Wrap(conn), worker.URL)
 		}
 	}()
 

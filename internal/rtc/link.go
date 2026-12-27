@@ -1,5 +1,5 @@
-// Package transport exchanges length-prefixed events over local connections.
-package transport
+// Package rtc handles KCP signaling and Pion WebRTC data channels.
+package rtc
 
 import (
 	"encoding/binary"
@@ -10,9 +10,17 @@ import (
 	"time"
 
 	"github.com/xtaci/kcp-go/v5"
-
-	p "skydrift/protocol"
 )
+
+type Kind string
+
+const Hello Kind = "hello.v1"
+
+type Event struct {
+	Kind  Kind
+	Epoch uint64
+	Text  string
+}
 
 const MaxFrame = 256 << 10
 
@@ -29,7 +37,7 @@ func Wrap(c net.Conn) *Link {
 	return &Link{c}
 }
 
-func (l *Link) Send(e p.Event) error {
+func (l *Link) Send(e Event) error {
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -53,9 +61,9 @@ func (l *Link) Send(e p.Event) error {
 	return nil
 }
 
-func (l *Link) Receive() (p.Event, error) {
+func (l *Link) Receive() (Event, error) {
 	var head [4]byte
-	var e p.Event
+	var e Event
 	l.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if _, err := io.ReadFull(l, head[:]); err != nil {
 		return e, err
@@ -78,7 +86,7 @@ func Dial(addr string) (*Link, error) {
 		return nil, err
 	}
 	l := Wrap(c)
-	if err = l.Send(p.Event{Kind: p.Hello, Epoch: 1}); err != nil {
+	if err = l.Send(Event{Kind: Hello, Epoch: 1}); err != nil {
 		l.Close()
 		return nil, err
 	}

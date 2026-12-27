@@ -1,4 +1,4 @@
-package media
+package rtc
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
-	p "skydrift/protocol"
 )
 
 // Channel carries ordered desktop turns. Only SDP travels over the signaling link.
@@ -22,7 +21,7 @@ type Channel struct {
 
 func (c *Channel) Close() error { return c.pc.Close() }
 
-func sendLocalSDP(pc *webrtc.PeerConnection, d webrtc.SessionDescription, l p.Link, k p.Kind) error {
+func sendLocalSDP(pc *webrtc.PeerConnection, d webrtc.SessionDescription, l *Link, k Kind) error {
 	ready := webrtc.GatheringCompletePromise(pc)
 	if err := pc.SetLocalDescription(d); err != nil {
 		return err
@@ -32,10 +31,10 @@ func sendLocalSDP(pc *webrtc.PeerConnection, d webrtc.SessionDescription, l p.Li
 	case <-time.After(5 * time.Second):
 		return errors.New("ICE gathering timeout")
 	}
-	return l.Send(p.Event{Kind: k, Text: pc.LocalDescription().SDP})
+	return l.Send(Event{Kind: k, Text: pc.LocalDescription().SDP})
 }
 
-func OpenChannel(ctx context.Context, ip net.IP, link p.Link, client bool) (*Channel, error) {
+func OpenChannel(ctx context.Context, ip net.IP, link *Link, client bool) (*Channel, error) {
 	var s webrtc.SettingEngine
 	s.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	s.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
@@ -89,7 +88,7 @@ func OpenChannel(ctx context.Context, ip net.IP, link p.Link, client bool) (*Cha
 		if err != nil {
 			return err
 		}
-		if e.Kind != p.Kind("desktop."+kind.String()) {
+		if e.Kind != Kind("desktop."+kind.String()) {
 			return errors.New("invalid desktop signaling")
 		}
 		return pc.SetRemoteDescription(webrtc.SessionDescription{Type: kind, SDP: e.Text})
@@ -108,7 +107,7 @@ func OpenChannel(ctx context.Context, ip net.IP, link p.Link, client bool) (*Cha
 	if err != nil {
 		return nil, err
 	}
-	if err = sendLocalSDP(pc, desc, link, p.Kind("desktop."+desc.Type.String())); err != nil {
+	if err = sendLocalSDP(pc, desc, link, Kind("desktop."+desc.Type.String())); err != nil {
 		return nil, err
 	}
 	if client {

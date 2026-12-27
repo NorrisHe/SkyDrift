@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"skydrift/internal/desktop"
-	"skydrift/transport/media"
+	"skydrift/internal/rtc"
 )
 
 func check(err error) {
@@ -20,7 +20,7 @@ func main() {
 	ch, err := n.Connect(ctx)
 	check(err)
 	defer ch.Close()
-	var video *media.Channel
+	var video *rtc.Channel
 	in := json.NewDecoder(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	var stamp, pin int64
