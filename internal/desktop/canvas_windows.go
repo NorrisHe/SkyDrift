@@ -28,6 +28,8 @@ var (
 	pUpdateLayeredWindow       = uiUser32.NewProc("UpdateLayeredWindow")
 	pSetWindowDisplayAffinity  = uiUser32.NewProc("SetWindowDisplayAffinity")
 	pDefWindowProcW            = uiUser32.NewProc("DefWindowProcW")
+	pCallWindowProcW           = uiUser32.NewProc("CallWindowProcW")
+	pSetWindowLongPtrW         = uiUser32.NewProc("SetWindowLongPtrW")
 	pGetMessageW               = uiUser32.NewProc("GetMessageW")
 	pTranslateMessage          = uiUser32.NewProc("TranslateMessage")
 	pDispatchMessageW          = uiUser32.NewProc("DispatchMessageW")
@@ -345,6 +347,68 @@ func (c *dibCanvas) circle(cx, cy, rad float64, col rgbaColor) {
 			if d < 1.0 {
 				cov := math.Max(0, math.Min(1, 0.5-d))
 				c.blendPixel(x, y, col, cov)
+			}
+		}
+	}
+}
+
+func (c *dibCanvas) ring(cx, cy, rad, thickness float64, col rgbaColor) {
+	outer := rad + thickness/2.0
+	inner := math.Max(0, rad-thickness/2.0)
+	x0 := max(0, int(math.Floor(cx-outer-1)))
+	y0 := max(0, int(math.Floor(cy-outer-1)))
+	x1 := min(c.w, int(math.Ceil(cx+outer+2)))
+	y1 := min(c.h, int(math.Ceil(cy+outer+2)))
+	for y := y0; y < y1; y++ {
+		dy := float64(y) + 0.5 - cy
+		for x := x0; x < x1; x++ {
+			dx := float64(x) + 0.5 - cx
+			r := math.Hypot(dx, dy)
+			distOut := r - outer
+			distIn := inner - r
+			d := math.Max(distOut, distIn)
+			if d < 1.0 {
+				cov := math.Max(0, math.Min(1, 0.5-d))
+				c.blendPixel(x, y, col, cov)
+			}
+		}
+	}
+}
+
+// roundRectShimmer draws a subtle traveling specular highlight along the border
+// of a rounded capsule to convey active inference or listening state.
+func (c *dibCanvas) roundRectShimmer(r winRect, radius, borderW, sweepX, sweepW float64, col rgbaColor) {
+	w := float64(r.Right - r.Left)
+	h := float64(r.Bottom - r.Top)
+	if w <= 0 || h <= 0 || sweepW <= 0 {
+		return
+	}
+	rad := math.Min(radius, math.Min(w, h)/2.0)
+	cx := float64(r.Left) + w/2.0
+	cy := float64(r.Top) + h/2.0
+	hx, hy := w/2.0, h/2.0
+
+	x0 := max(0, int(math.Floor(sweepX-sweepW)))
+	x1 := min(c.w, int(math.Ceil(sweepX+sweepW)))
+	y0 := max(0, int(r.Top)-1)
+	y1 := min(c.h, int(r.Bottom)+2)
+	for y := y0; y < y1; y++ {
+		py := float64(y) + 0.5
+		for x := x0; x < x1; x++ {
+			px := float64(x) + 0.5
+			d := sdfRoundRect(px, py, cx, cy, hx, hy, rad)
+			if d > 1.0 || d < -borderW-1.0 {
+				continue
+			}
+			cov := math.Max(0, math.Min(1, 0.5-d))
+			innerCov := math.Max(0, math.Min(1, 0.5-(d+borderW)))
+			ringCov := cov - innerCov
+			if ringCov <= 0 {
+				continue
+			}
+			falloff := 1.0 - math.Abs(px-sweepX)/sweepW
+			if falloff > 0 {
+				c.blendPixel(x, y, col, ringCov*falloff*falloff)
 			}
 		}
 	}
