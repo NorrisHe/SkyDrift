@@ -164,3 +164,24 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("E3=4", result)
         self.assertTrue(result.endswith("Status: active"))
         self.assertLess(len(result), len("\n".join(lines)))
+
+    async def test_direct_text_goal_skips_asr(self):
+        a = worker.VideoTurn(
+            goal="打开浏览器",
+            instruction="ui",
+            stream_id="b" * 32,
+            units=["a", "b"],
+            stamp=10,
+        )
+        with (
+            patch.object(worker, "picture", return_value={"image_url": {"url": "img"}}),
+            patch.object(
+                worker, "transcript", AsyncMock(side_effect=AssertionError("no ASR"))
+            ),
+            patch.object(
+                worker, "generate", AsyncMock(return_value='["launch","browser"]')
+            ) as gen,
+        ):
+            self.assertEqual(await worker.action(a), '["launch","browser"]')
+            gen.assert_awaited_once()
+            self.assertEqual(gen.await_args.args[1], "打开浏览器")

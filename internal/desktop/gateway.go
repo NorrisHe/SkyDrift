@@ -52,8 +52,9 @@ type Turn struct {
 	Speech        string   `json:"speech_id,omitempty"`
 	Partial       bool     `json:"partial,omitempty"`
 	Offset        int      `json:"offset,omitempty"`
+	Goal          string   `json:"goal,omitempty"`
 	Instruction   string   `json:"instruction,omitempty"`
-	PCM           []byte   `json:"pcm"`
+	PCM           []byte   `json:"pcm,omitempty"`
 	Frame         []byte   `json:"frame,omitempty"`
 	Stream        string   `json:"stream_id,omitempty"`
 	Stamp         int64    `json:"stamp,omitempty"`
@@ -233,12 +234,17 @@ func infer(ctx context.Context, url string, t Turn) (string, error) {
 		}
 		t.AudioRef = ""
 	}
-	if len(t.PCM) == 0 || len(t.PCM)%2 != 0 || len(t.PCM) > 960000 || len(t.Instruction) > 48000 || len(t.Frame) > 3000000 || len(t.Units) != 0 {
+	hasAudio := len(t.PCM) > 0
+	hasGoal := t.Goal != ""
+	if hasAudio && (len(t.PCM)%2 != 0 || len(t.PCM) > 960000) {
+		return "", errors.New("invalid observation")
+	}
+	if (!hasAudio && !hasGoal) || len(t.Goal) > 4000 || len(t.Instruction) > 48000 || len(t.Frame) > 3000000 || len(t.Units) != 0 {
 		return "", errors.New("invalid observation")
 	}
 	switch {
 	case t.Partial:
-		if len(t.Preview) > 48000 || len(t.PreviewStream) > 32 || t.Speech == "" || len(t.Speech) > 64 || t.Offset < 0 || t.Offset%2 != 0 || t.Offset > 960000-len(t.PCM) || t.Stream != "" || len(t.Frame) != 0 || t.Instruction != "" {
+		if !hasAudio || len(t.Preview) > 48000 || len(t.PreviewStream) > 32 || t.Speech == "" || len(t.Speech) > 64 || t.Offset < 0 || t.Offset%2 != 0 || t.Offset > 960000-len(t.PCM) || t.Stream != "" || len(t.Frame) != 0 || t.Instruction != "" {
 			return "", errors.New("invalid audio chunk")
 		}
 		url += "/audio"
@@ -251,6 +257,9 @@ func infer(ctx context.Context, url string, t Turn) (string, error) {
 		}
 		url += "/video"
 	case len(t.Frame) == 0 && t.Instruction == "":
+		if !hasAudio {
+			return "", errors.New("invalid observation")
+		}
 		url += "/intent"
 	case len(t.Frame) == 0 || t.Instruction == "":
 		return "", errors.New("incomplete observation")

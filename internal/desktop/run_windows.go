@@ -73,14 +73,14 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 	defer cancel()
 	state := checkpoint{Keyboard: o.Keyboard, PCM: o.Audio}
 	if o.Goal != "" {
-		state.PCM, err = synth(o.Goal)
+		state.Goal = strings.TrimSpace(o.Goal)
 	} else if o.PCM != "" {
 		state.PCM, err = os.ReadFile(o.PCM)
 	}
 	if err != nil {
 		return "", err
 	}
-	if !o.Resume && (len(state.PCM) == 0 || len(state.PCM) > 960000 || len(state.PCM)%2 != 0) {
+	if !o.Resume && state.Goal == "" && (len(state.PCM) == 0 || len(state.PCM) > 960000 || len(state.PCM)%2 != 0) {
 		return "", errors.New("expected 1 to 480000 PCM16 samples")
 	}
 	if o.Delay > 0 {
@@ -137,6 +137,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				state.Status = "paused"
 			}
 			if status == "model_done" {
+				state.Goal = ""
 				state.PCM = nil
 				state.History = nil
 				state.Facts = nil
@@ -222,7 +223,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}
 		captureStart := time.Now()
 		instruction := nextInstruction(u, g, state, recheck, elapsed)
-		turn := Turn{Instruction: instruction, PCM: state.PCM}
+		turn := Turn{Goal: state.Goal, Instruction: instruction, PCM: state.PCM}
 		size := g.screen.Size()
 		if o.Video {
 			turn.Stream = o.video.id
@@ -411,7 +412,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 					instruction := nextInstruction(u, early, state, false, 250*time.Millisecond)
 					if stable() {
 						stepID = rand.Text()
-						candidate := Turn{StepID: stepID, Ahead: true, Stream: o.video.id, After: after, Instruction: instruction, PCM: state.PCM}
+						candidate := Turn{StepID: stepID, Ahead: true, Stream: o.video.id, After: after, Goal: state.Goal, Instruction: instruction, PCM: state.PCM}
 						go func() {
 							call, cancel := context.WithTimeout(ctx, 2*time.Second)
 							defer cancel()

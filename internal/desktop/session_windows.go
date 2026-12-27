@@ -25,6 +25,7 @@ type checkpoint struct {
 	LegacyGoal string `json:",omitempty"`
 	LegacyPCM  string `json:",omitempty"`
 	Window     window
+	Goal       string `json:",omitempty"`
 	PCM        []byte
 	Keyboard   bool
 	Owner      string
@@ -145,6 +146,9 @@ func readLegacy(path string, s *checkpoint) error {
 }
 
 func (s *checkpoint) resumeAudio() error {
+	if s.Goal != "" && len(s.PCM) == 0 && s.LegacyGoal == "" && s.LegacyPCM == "" {
+		return nil
+	}
 	var err error
 	if s.LegacyGoal != "" {
 		s.PCM, err = synth(s.LegacyGoal)

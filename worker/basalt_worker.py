@@ -124,7 +124,7 @@ def compact(instruction):
 
 class Audio(BaseModel):
     adaptive: bool = False
-    pcm: str = Field(min_length=4, max_length=1280000)
+    pcm: str = Field(default="", max_length=1280000)
     speech_id: str = Field(default="", max_length=64)
     offset: int = Field(default=0, ge=0, le=960000)
     active: bool = False
@@ -133,6 +133,8 @@ class Audio(BaseModel):
     pin_ns: int = 0
 
     def raw(self):
+        if len(self.pcm) < 4:
+            raise HTTPException(400, "invalid pcm")
         try:
             data = base64.b64decode(self.pcm, validate=True)
         except ValueError:
@@ -154,6 +156,7 @@ class Video(BaseModel):
 
 
 class Turn(Audio):
+    goal: str = Field(default="", max_length=4000)
     instruction: str = Field(min_length=1, max_length=12000)
 
 
@@ -497,7 +500,8 @@ async def pipeline(a, text, image):
     # request supplies a newly captured frame and a fresh UI snapshot.
     key = (a.stream_id, a.step_id)
     digest = image_digest(image)
-    signature = (sha256(a.raw()).digest(), text, a.instruction, digest)
+    source = a.raw() if a.pcm else a.goal.encode()
+    signature = (sha256(source).digest(), text, a.instruction, digest)
     if a.ahead:
         if not a.step_id or a.pin_ns or key in steps or len(steps) >= 4:
             return "SKIP"
@@ -520,12 +524,16 @@ async def pipeline(a, text, image):
 
 
 async def action(a):
-    text, image = await asyncio.gather(transcript(a), asyncio.to_thread(picture, a))
+    if a.goal.strip():
+        text = a.goal.strip()
+        image = await asyncio.to_thread(picture, a)
+    else:
+        text, image = await asyncio.gather(transcript(a), asyncio.to_thread(picture, a))
     if not text:
         raise HTTPException(422, "no speech")
     if isinstance(a, VideoTurn) and (a.ahead or a.step_id):
         return await pipeline(a, text, image)
-    if isinstance(a, Video) and a.pin_ns > 0 and a.pin_ns == a.stamp:
+    if isinstance(a, Video) and a.pcm and a.pin_ns > 0 and a.pin_ns == a.stamp:
         draft = drafts.pop(sha256(a.raw()).digest(), None)
         if draft:
             key, task, source = draft
