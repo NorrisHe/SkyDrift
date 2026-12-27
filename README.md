@@ -37,6 +37,8 @@ Low-latency voice and vision agent for Windows desktops.
 
 Update the client and worker together. Only `done` reports model completion. Unsafe requests return `refused` and unfinished tasks can return `failed`. Neither counts as success.
 
+The Windows client checks foreground and UI Automation target processes, sensitive control labels, and shortcuts before input. Recognized terminal, security, payment, send and destructive actions are refused for manual handling. These checks depend on visible labels and process identity and cannot guarantee detection in arbitrary applications. Repeated or alternating clicks within three normalized units trigger a fresh observation, then pause if the loop persists.
+
 ## Quick Start
 
 Requires Go 1.26.2+, Python 3.11+, a Linux GPU host, and a Windows 11 x64 desktop reachable over a trusted private network (for example Tailscale UDP).

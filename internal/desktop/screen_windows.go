@@ -7,12 +7,14 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
 	w "github.com/zzl/go-win32api/v2/win32"
+	"golang.org/x/sys/windows"
 )
 
 type window struct {
@@ -172,7 +174,38 @@ func label(el *w.IUIAutomationElement) (string, bool) {
 	return w.BstrToStrAndFree(s), true
 }
 
-func (u *ui) inspect(win window, p *image.Point) error {
+func restrictedProcess(exe string) bool {
+	switch strings.ToLower(filepath.Base(exe)) {
+	case "cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe", "windowsterminal.exe", "windowsterminalpreview.exe", "conhost.exe", "openconsole.exe", "wsl.exe", "bash.exe", "regedit.exe", "sechealthui.exe", "mmc.exe":
+		return true
+	}
+	return false
+}
+
+func inspectProcess(pid uint32) error {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return errors.New("target process unavailable")
+	}
+	defer windows.CloseHandle(h)
+	var path [1024]uint16
+	n := uint32(len(path))
+	if err := windows.QueryFullProcessImageName(h, 0, &path[0], &n); err != nil {
+		return errors.New("target process unavailable")
+	}
+	if restrictedProcess(windows.UTF16ToString(path[:n])) {
+		return fmt.Errorf("%w (restricted application)", errManual)
+	}
+	return nil
+}
+
+func (u *ui) inspect(win window, p *image.Point, activate bool) error {
+	if err := inspectProcess(win.PID); err != nil {
+		return err
+	}
+	if win.Title == "运行" || strings.EqualFold(win.Title, "Run") {
+		return fmt.Errorf("%w (Run)", errManual)
+	}
 	var el *w.IUIAutomationElement
 	if p == nil {
 		u.api.GetFocusedElement(&el)
@@ -183,6 +216,15 @@ func (u *ui) inspect(win window, p *image.Point) error {
 		return errors.New("target unavailable")
 	}
 	defer el.Release()
+	var pid int32
+	if el.Get_CurrentProcessId(&pid) < 0 || pid <= 0 {
+		return errors.New("target process unavailable")
+	}
+	if uint32(pid) != win.PID {
+		if err := inspectProcess(uint32(pid)); err != nil {
+			return err
+		}
+	}
 	name, ok := label(el)
 	if !ok {
 		return errors.New("private or inaccessible target")
@@ -206,8 +248,8 @@ func (u *ui) inspect(win window, p *image.Point) error {
 			child = next
 		}
 	}
-	if cat := risk(name, context); cat != "" {
-		return fmt.Errorf("blocked %s action", cat)
+	if cat := targetRisk(name, context, activate); cat != "" {
+		return fmt.Errorf("%w (%s)", errManual, cat)
 	}
 	return nil
 }

@@ -191,10 +191,12 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}
 		defer func() {
 			state.Status = status
-			if err != nil || status == "" {
+			if errors.Is(err, errManual) {
+				state.Status = "refused"
+			} else if err != nil || status == "" {
 				state.Status = "paused"
 			}
-			if status == "model_done" || status == "refused" || status == "failed" {
+			if state.Status == "model_done" || state.Status == "refused" || state.Status == "failed" {
 				state.Goal = ""
 				state.PCM = nil
 				state.History = nil

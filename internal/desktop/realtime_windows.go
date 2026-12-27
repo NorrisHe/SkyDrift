@@ -741,6 +741,8 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 					}
 					s.lastStepAt = now
 					s.emit("response.progress", prog)
+				case errors.Is(res.err, errManual):
+					s.finish("refused", res.err.Error())
 				case res.err != nil:
 					msg := res.err.Error()
 					if strings.Contains(msg, "interrupted") || strings.Contains(msg, "user input active") || strings.Contains(msg, "desktop changed") {

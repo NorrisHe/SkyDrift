@@ -134,7 +134,7 @@ func init() {
 	}
 }
 
-func shortcut(combo string) (err error) {
+func checkShortcut(combo string) error {
 	parts := strings.Split(combo, "+")
 	if len(parts) > 3 {
 		return invalid
@@ -144,9 +144,21 @@ func shortcut(combo string) (err error) {
 			return invalid
 		}
 	}
-	if strings.Contains(combo, "alt") && strings.HasSuffix(combo, "+f4") || strings.Contains(combo, "shift") && strings.HasSuffix(combo, "+delete") || len(parts) > 1 && keys[parts[len(parts)-1]] == 27 {
-		return invalid
+	last := parts[len(parts)-1]
+	if strings.Contains(combo, "alt") && (last == "f4" || last == "s") ||
+		strings.Contains(combo, "shift") && last == "delete" ||
+		strings.Contains(combo, "ctrl") && last == "enter" ||
+		len(parts) > 1 && keys[last] == 27 {
+		return errManual
 	}
+	return nil
+}
+
+func shortcut(combo string) (err error) {
+	if err := checkShortcut(combo); err != nil {
+		return err
+	}
+	parts := strings.Split(combo, "+")
 	for _, name := range parts {
 		k := keys[name]
 		if err = key(k, 0, 0); err != nil {
@@ -299,10 +311,8 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 		return g.wait(ctx, time.Duration(a.Number*float64(time.Second)))
 	case "key":
 		combo := strings.ToLower(a.Text)
-		if strings.HasSuffix(combo, "enter") || strings.HasSuffix(combo, "space") {
-			if err := u.inspect(g.win, nil); err != nil {
-				return err
-			}
+		if err := u.inspect(g.win, nil, strings.HasSuffix(combo, "enter")); err != nil {
+			return err
 		}
 		if err := g.check(ctx); err != nil {
 			return err
@@ -313,7 +323,7 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 		}
 		return err
 	case "type":
-		if err := u.inspect(g.win, nil); err != nil {
+		if err := u.inspect(g.win, nil, false); err != nil {
 			return err
 		}
 		for _, r := range a.Text {
@@ -353,10 +363,12 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 			if len(physStrokes) == 0 || len(physStrokes[0]) < 2 {
 				return invalid
 			}
-			if err := u.inspect(g.win, &physStrokes[0][0]); err != nil {
-				return err
-			}
 			for si, path := range physStrokes {
+				for _, p := range []image.Point{path[0], path[len(path)-1]} {
+					if err := u.inspect(g.win, &p, false); err != nil {
+						return err
+					}
+				}
 				if err := g.check(ctx); err != nil {
 					return err
 				}
@@ -367,11 +379,11 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 				}
 				g.point = first
 				time.Sleep(10 * time.Millisecond)
-				if err := g.stroke(ctx, smooth, w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP); err != nil {
+				if err := g.check(ctx); err != nil {
 					return err
 				}
-				if cur := foreground(); cur.Handle != 0 {
-					g.win = cur
+				if err := g.stroke(ctx, smooth, w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP); err != nil {
+					return err
 				}
 				g.point = smooth[len(smooth)-1]
 				if si+1 < len(physStrokes) {
@@ -386,7 +398,7 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 			for i, p := range a.Points {
 				path[i] = physical(p, size, g.screen)
 				if i == 0 || i == len(path)-1 {
-					if err := u.inspect(g.win, &path[i]); err != nil {
+					if err := u.inspect(g.win, &path[i], false); err != nil {
 						return err
 					}
 				}
@@ -407,7 +419,12 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 			if a.Tool == "double" {
 				count++
 			}
-			for range count {
+			for i := range count {
+				if i > 0 {
+					if err := u.inspect(g.win, &first, false); err != nil {
+						return err
+					}
+				}
 				if err := g.check(ctx); err != nil {
 					return err
 				}
@@ -429,14 +446,8 @@ func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_
 		}
 		w.Mouse_event(up, 0, 0, 0, 0)
 	}()
-	// Clicking an unfocused canvas (e.g. freshly launched Paint) activates it on mouse-down.
-	// Capture the resulting active window once so our own mouse-down does not self-abort.
-	strokeWin := g.win
 	if len(path) > 1 {
 		time.Sleep(15 * time.Millisecond)
-		if cur := foreground(); cur.Handle != 0 {
-			strokeWin = cur
-		}
 	}
 	stepPx := 5
 	delay := 4 * time.Millisecond
@@ -458,7 +469,7 @@ func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_
 				return errors.New("drag interrupted: paused")
 			case cursorMoved(cursor(), last):
 				return errors.New("drag interrupted: cursor moved")
-			case cur.Handle != strokeWin.Handle || cur.PID != strokeWin.PID:
+			case cur.Handle != g.win.Handle || cur.PID != g.win.PID:
 				return errors.New("drag interrupted: foreground changed")
 			case w.GetAsyncKeyState(27)&-32767 != 0:
 				return errors.New("drag interrupted: Escape pressed")

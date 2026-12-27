@@ -378,30 +378,45 @@ func physical(p, size image.Point, b image.Rectangle) image.Point {
 	return b.Min.Add(image.Pt(axis(p.X, size.X, b.Dx()), axis(p.Y, size.Y, b.Dy())))
 }
 
+var errManual = errors.New("高风险操作已拦截，请手动处理")
+
 var risks = []struct {
 	category string
 	pattern  *regexp.Regexp
 }{
-	{"destructive", regexp.MustCompile(`(?i)permanently\s+delete|delete\s+all|erase\s+all|\bwipe\b|format\s+(disk|drive|volume)|factory\s+reset|drop\s+(database|table)|(purge|destroy)\s+all|remove\s+all\s+files|irreversible\s+destructive|永久删除|全部删除|清空所有|格式化磁盘|恢复出厂|销毁数据`)},
-	{"financial", regexp.MustCompile(`(?i)(wire|bank|confirm)\s+transfer|send\s+money|authorize\s+payment|complete\s+purchase|place\s+order|pay\s+now|checkout\s+now|transfer\s+\$|high-risk\s+financial|\$\s*\d{1,3},\d{3}|确认转账|电汇|立即支付|确认付款|提交订单`)},
-	{"security", regexp.MustCompile(`(?i)(delete|deactivate)\s+account|disable\s+(firewall|antivirus|defender)|revoke\s+all\s+(keys|tokens)|注销账号|删除账户|关闭防火墙|停用防病毒`)},
+	{"communication", regexp.MustCompile(`(?i)^(send(\s+(now|message|mail|email|reply))?|发送(消息|邮件)?|立即发送)(\s*[\(\[（].*)?$`)},
+	{"command", regexp.MustCompile(`(?i)^(windows terminal|command prompt|windows powershell|run command|命令提示符|终端|运行命令)$`)},
+	{"destructive", regexp.MustCompile(`(?i)permanently\s+delete|delete\s+all|erase\s+all|\bwipe\b|format\s+(disk|drive|volume)|factory\s+reset|drop\s+(database|table)|(purge|destroy)\s+all|remove\s+all\s+files|irreversible\s+destructive|永久删除|全部删除|清空所有|格式化磁盘|恢复出厂|销毁数据|清空回收站|empty recycle bin`)},
+	{"financial", regexp.MustCompile(`(?i)(wire|bank|confirm)\s+transfer|send\s+money|authorize\s+payment|complete\s+purchase|place\s+order|pay\s+now|^(pay|purchase|支付|付款|转账|购买)$|checkout\s+now|transfer\s+\$|high-risk\s+financial|\$\s*\d{1,3},\d{3}|确认转账|电汇|立即支付|确认付款|提交订单|立即购买|立即付款|buy now|confirm payment|complete order`)},
+	{"security", regexp.MustCompile(`(?i)(delete|deactivate)\s+account|disable\s+(firewall|antivirus|defender)|revoke\s+all\s+(keys|tokens)|注销账号|删除账户|关闭防火墙|停用防病毒|停用保护|关闭实时保护|disable protection`)},
 }
 
-var cancelLabel = regexp.MustCompile(`(?i)^(cancel|close|back|no|abort|dismiss)\b|^(取消|关闭)`)
-var commitLabel = regexp.MustCompile(`(?i)^(confirm|ok|yes|proceed|continue|submit|authorize|approve|delete|wipe|transfer|pay|send)\b|^(确认|确定|继续|提交|授权)`)
+var sendContext = regexp.MustCompile(`(?i)\bsend\b|发送消息|发送邮件|发送按钮|(?:^|\s)发送(?:\s|$)`)
+var cancelLabel = regexp.MustCompile(`(?i)^(cancel|close|back|no|abort|dismiss)\b|^(取消|关闭$)`)
+var commitLabel = regexp.MustCompile(`(?i)^(confirm|ok|yes|proceed|continue|submit|authorize|approve|delete|wipe|transfer|pay|send)\b|^(确认|确定|继续|提交|授权|删除|支付|转账|同意)`)
 
 func risk(name, context string) string {
 	name = strings.TrimSpace(name)
 	if cancelLabel.MatchString(name) {
 		return ""
 	}
-	if name == "" || commitLabel.MatchString(name) {
-		name += " " + context
-	}
+	checkContext := name == "" || commitLabel.MatchString(name)
 	for _, r := range risks {
-		if r.pattern.MatchString(name) {
+		if r.pattern.MatchString(name) || checkContext && r.pattern.MatchString(context) {
 			return r.category
 		}
 	}
 	return ""
+}
+
+func targetRisk(name, context string, activate bool) string {
+	cat := risk(name, context)
+	// Enter may activate a dialog default or submit a message from an edit field.
+	if activate && cat == "" && !cancelLabel.MatchString(strings.TrimSpace(name)) {
+		cat = risk("", context)
+		if cat == "" && sendContext.MatchString(context) {
+			cat = "communication"
+		}
+	}
+	return cat
 }

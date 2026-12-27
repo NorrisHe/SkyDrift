@@ -129,3 +129,24 @@ func TestClickLoops(t *testing.T) {
 		}
 	}
 }
+
+func TestClientPolicy(t *testing.T) {
+	for _, exe := range []string{`C:\Windows\System32\CMD.EXE`, "pwsh.exe", "WindowsTerminal.exe", "regedit.exe"} {
+		if !restrictedProcess(exe) {
+			t.Error(exe)
+		}
+	}
+	if restrictedProcess("notepad.exe") {
+		t.Fatal("editor blocked")
+	}
+	for _, combo := range []string{"ctrl+enter", "alt+s", "shift+delete", "alt+f4", "ctrl+shift+enter"} {
+		if checkShortcut(combo) != errManual {
+			t.Error(combo)
+		}
+	}
+	for _, combo := range []string{"ctrl+s", "ctrl+h", "enter", "shift+left"} {
+		if checkShortcut(combo) != nil {
+			t.Error(combo)
+		}
+	}
+}
