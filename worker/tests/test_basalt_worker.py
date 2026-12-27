@@ -10,6 +10,21 @@ import numpy as np
 
 
 class DraftTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discard_cancels_only_matching_speech(self):
+        s = worker.Speech()
+        s.close = AsyncMock()
+        task = asyncio.create_task(asyncio.sleep(10))
+        s.draft = (None, task, "partial")
+        worker.sessions["rejected"] = s
+        for sid in ("other", "rejected", "rejected"):
+            await worker.discard_audio(worker.Audio(speech_id=sid))
+            if sid == "other":
+                s.close.assert_not_awaited()
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        self.assertNotIn("rejected", worker.sessions)
+        s.close.assert_awaited_once()
+
     def test_terminal_actions(self):
         for name in ("done", "failed", "refused"):
             raw = f'["{name}"]'

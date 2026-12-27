@@ -339,11 +339,23 @@ class Speech:
         await self.ws.close()
 
 
-async def expire(key, s):
+async def expire(key, expected=None):
     async with audio_lock:
-        if sessions.get(key) is s:
-            sessions.pop(key)
-            await s.close()
+        s = sessions.get(key)
+        if not s or (expected is not None and s is not expected):
+            return
+        sessions.pop(key)
+    if s.draft:
+        s.draft[1].cancel()
+    await s.close()
+
+
+@app.post("/audio/discard")
+async def discard_audio(a: Audio):
+    if not a.speech_id or a.pcm:
+        raise HTTPException(400, "invalid speech discard")
+    await expire(a.speech_id)
+    return "OK"
 
 
 @app.post("/audio")

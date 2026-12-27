@@ -50,6 +50,7 @@ type Turn struct {
 	PreviewStream string   `json:"preview_stream,omitempty"`
 	Pin           int64    `json:"pin_ns,omitempty"`
 	Speech        string   `json:"speech_id,omitempty"`
+	DiscardSpeech bool     `json:"discard_speech,omitempty"`
 	Partial       bool     `json:"partial,omitempty"`
 	Offset        int      `json:"offset,omitempty"`
 	Goal          string   `json:"goal,omitempty"`
@@ -238,10 +239,16 @@ func infer(ctx context.Context, url string, t Turn) (string, error) {
 	if hasAudio && (len(t.PCM)%2 != 0 || len(t.PCM) > 960000) {
 		return "", errors.New("invalid observation")
 	}
-	if (!hasAudio && !hasGoal) || len(t.Goal) > 4000 || len(t.Instruction) > 48000 || len(t.Frame) > 3000000 || len(t.Units) != 0 {
+	if (!hasAudio && !hasGoal && !t.DiscardSpeech) || len(t.Goal) > 4000 || len(t.Instruction) > 48000 || len(t.Frame) > 3000000 || len(t.Units) != 0 {
 		return "", errors.New("invalid observation")
 	}
 	switch {
+	case t.DiscardSpeech:
+		if t.Speech == "" || len(t.Speech) > 64 || hasAudio || hasGoal || t.Partial || t.Stream != "" || t.Instruction != "" || len(t.Frame) != 0 {
+			return "", errors.New("invalid speech discard")
+		}
+		t = Turn{Speech: t.Speech}
+		url += "/audio/discard"
 	case t.Partial:
 		if !hasAudio || len(t.Preview) > 48000 || len(t.PreviewStream) > 32 || t.Speech == "" || len(t.Speech) > 64 || t.Offset < 0 || t.Offset%2 != 0 || t.Offset > 960000-len(t.PCM) || t.Stream != "" || len(t.Frame) != 0 || t.Instruction != "" {
 			return "", errors.New("invalid audio chunk")

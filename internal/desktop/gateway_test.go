@@ -337,3 +337,22 @@ func TestConnTrackerLRUEviction(t *testing.T) {
 		t.Fatal("new connection 3 should not be evicted")
 	}
 }
+
+func TestDiscardSpeech(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if r.URL.Path != "/audio/discard" || json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload) != 1 || payload["speech_id"] != "test" {
+			t.Error("unexpected discard payload")
+		}
+		json.NewEncoder(w).Encode("OK")
+	}))
+	defer worker.Close()
+	req := Turn{Speech: "test", DiscardSpeech: true}
+	if got, err := infer(t.Context(), worker.URL, req); err != nil || got != "OK" {
+		t.Fatal(got, err)
+	}
+	req.PCM = []byte{0, 1}
+	if _, err := infer(t.Context(), worker.URL, req); err == nil {
+		t.Fatal("accepted audio with discard")
+	}
+}
