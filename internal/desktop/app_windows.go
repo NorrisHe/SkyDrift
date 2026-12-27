@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -797,7 +796,7 @@ func (a *desktopApp) pushStateToWeb() {
 	})
 }
 
-func (a *desktopApp) pushMicToWeb(rms float64, voiced bool) {
+func (a *desktopApp) pushMicToWeb(rms float64, voiced bool, enrollmentMs int) {
 	if a.wv == nil || a.quitting.Load() {
 		return
 	}
@@ -805,7 +804,7 @@ func (a *desktopApp) pushMicToWeb(rms float64, voiced bool) {
 	if vis == 0 {
 		return
 	}
-	js := fmt.Sprintf("window.skyMic && window.skyMic(%.1f, %v);", rms, voiced)
+	js := fmt.Sprintf("window.skyMic && window.skyMic(%.1f, %v, %d);", rms, voiced, enrollmentMs)
 	a.wv.Dispatch(func() {
 		if !a.quitting.Load() && a.wv != nil {
 			a.wv.Eval(js)
@@ -814,6 +813,12 @@ func (a *desktopApp) pushMicToWeb(rms float64, voiced bool) {
 }
 
 func (a *desktopApp) startService(cfg UIConfig) error {
+	a.state.mu.Lock()
+	enrolling := a.state.vpEnrolling
+	a.state.mu.Unlock()
+	if enrolling {
+		return fmt.Errorf("请等待声纹录制完成")
+	}
 	if err := validateUIConfig(cfg); err != nil {
 		a.state.applyEvent(map[string]any{"type": "error", "message": err.Error()})
 		return err
@@ -857,7 +862,7 @@ func (a *desktopApp) startService(cfg UIConfig) error {
 		micMuted:            &a.muted,
 		onMic: func(rms float64, voiced bool) {
 			a.state.recordMic(rms, voiced)
-			a.pushMicToWeb(rms, voiced)
+			a.pushMicToWeb(rms, voiced, -1)
 		},
 		onEvent: a.state.applyEvent,
 	}
@@ -942,84 +947,92 @@ func (a *desktopApp) sendJSONL(v map[string]any) error {
 	return err
 }
 
-func (a *desktopApp) enrollVoiceprint() string {
+func (a *desktopApp) enrollVoiceprint() {
 	a.state.mu.Lock()
 	if a.state.vpEnrolling {
 		a.state.mu.Unlock()
-		return "正在录制声纹中…"
+		return
 	}
 	wasRunning := a.state.running
 	cfg := a.state.cfg
 	a.state.vpEnrolling = true
-	a.state.statusText = "声纹录制中（4秒）· 请用正常语速说话…"
+	a.state.statusText = "正在校准环境噪声，请保持安静…"
 	a.state.pushLogLocked("vio", "开始录制声纹（4秒）…")
 	a.state.mu.Unlock()
 	a.pushStateToWeb()
 
 	if wasRunning {
 		a.stopService()
-		time.Sleep(150 * time.Millisecond)
 	}
 
-	defer func() {
-		a.state.mu.Lock()
-		a.state.vpEnrolling = false
-		a.state.mu.Unlock()
-		a.pushStateToWeb()
+	// WebView bindings run on the UI thread. Keep it free for the calibration cue.
+	go func() {
+		if wasRunning {
+			time.Sleep(150 * time.Millisecond)
+		}
+		msg := a.captureVoiceprint(cfg)
+		if a.quitting.Load() {
+			return
+		}
+		a.wv.Dispatch(func() {
+			if a.quitting.Load() {
+				return
+			}
+			a.state.mu.Lock()
+			a.state.vpEnrolling = false
+			cfg := a.state.cfg
+			if msg != "" {
+				a.state.statusText = msg
+			}
+			a.state.mu.Unlock()
+			a.pushStateToWeb()
+			encoded, _ := json.Marshal(msg)
+			a.wv.Eval("window.skyEnrollmentDone(" + string(encoded) + ");")
+			if wasRunning && msg == "" {
+				_ = a.startService(cfg)
+			}
+		})
 	}()
+}
 
-	ctx, cancel := context.WithTimeout(a.rootCtx, 4200*time.Millisecond)
+func (a *desktopApp) captureVoiceprint(cfg UIConfig) string {
+	var proc processor
+	if cfg.NeuralDenoise {
+		defer proc.enableDenoise().close()
+	}
+	ctx, cancel := context.WithTimeout(a.rootCtx, 7*time.Second)
 	defer cancel()
+	render := playbackReference(ctx, cfg.SystemAEC)
 	blocks := make(chan []byte, 450)
 	errCh := make(chan error, 1)
 	go func() { errCh <- record(ctx, blocks) }()
 
-	var dn *gtcrnDenoiser
-	if cfg.NeuralDenoise {
-		dn, _ = newGTCRNDenoiser()
-		if dn != nil {
-			defer dn.close()
-		}
-	}
-
-	var cleanPCM []byte
-	var rawF, outF [audioHop]float64
+	var d detector
 	var activeSamples int
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
+	const enrollmentBytes = 4 * fbankSampleRate * 2
+	cleanPCM := make([]byte, 0, enrollmentBytes)
+	for len(cleanPCM) < enrollmentBytes {
 		select {
 		case blk := <-blocks:
-			var sumSq float64
-			for i := range audioHop {
-				s := float64(int16(binary.LittleEndian.Uint16(blk[2*i:])))
-				rawF[i] = s
-				sumSq += s * s
+			clean, voice, rms := proc.micBlock(blk, render, d.turn != nil)
+			if proc.blocks < noiseWarmupBlocks {
+				continue
 			}
-			rms := math.Sqrt(sumSq / audioHop)
-			a.state.recordMic(rms, rms > 220)
-			a.pushMicToWeb(rms, rms > 220)
-			if dn != nil && dn.processBlock(rawF[:], outF[:]) {
-				outBlk := make([]byte, audioHop*2)
-				var outSq float64
-				for i, x := range outF {
-					outSq += x * x
-					binary.LittleEndian.PutUint16(outBlk[2*i:], uint16(int16(max(-32768., min(32767., x)))))
-				}
-				if math.Sqrt(outSq/audioHop) > 160 {
+			if proc.blocks > noiseWarmupBlocks {
+				d.feed(clean, voice, micQuietBlocks)
+				cleanPCM = append(cleanPCM, clean...)
+				if voice {
 					activeSamples += audioHop
 				}
-				cleanPCM = append(cleanPCM, outBlk...)
-			} else {
-				if rms > 180 {
-					activeSamples += audioHop
-				}
-				cleanPCM = append(cleanPCM, blk...)
+			}
+			if proc.blocks%10 == 0 {
+				a.state.recordMic(rms, voice)
+				a.pushMicToWeb(rms, voice, len(cleanPCM)/32)
 			}
 		case err := <-errCh:
-			if err != nil && ctx.Err() == nil {
-				return "麦克风录制失败: " + err.Error()
-			}
+			return "麦克风录制失败: " + err.Error()
 		case <-ctx.Done():
+			return "录制中断，未保存声纹"
 		}
 	}
 	cancel()
@@ -1049,11 +1062,6 @@ func (a *desktopApp) enrollVoiceprint() string {
 	a.state.statusText = "声纹已录入并启用声纹锁"
 	a.state.pushLogLocked("ok", fmt.Sprintf("声纹录入成功（%d 段融合，时间 %s），已自动开启声纹锁", prof.Samples, prof.UpdatedAt))
 	a.state.mu.Unlock()
-	a.pushStateToWeb()
-
-	if wasRunning {
-		_ = a.startService(cfg)
-	}
 	return ""
 }
 
@@ -1733,6 +1741,10 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 			return err.Error()
 		}
 		app.state.mu.Lock()
+		if app.state.vpEnrolling {
+			app.state.mu.Unlock()
+			return "请等待声纹录制完成"
+		}
 		restart := app.state.running && (app.state.cfg.Voiceprint != c.Voiceprint || app.state.cfg.VPThreshold != c.VPThreshold)
 		app.state.mu.Unlock()
 		if restart {
@@ -1777,7 +1789,7 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 		app.state.mu.Unlock()
 		app.pushStateToWeb()
 	})
-	_ = wv.Bind("goEnrollVoiceprint", func() string { return app.enrollVoiceprint() })
+	_ = wv.Bind("goEnrollVoiceprint", app.enrollVoiceprint)
 	_ = wv.Bind("goClearVoiceprint", func() string { return app.clearVoiceprintProfile() })
 
 	wv.SetHtml(consoleHTML)

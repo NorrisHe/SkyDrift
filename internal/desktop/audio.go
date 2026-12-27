@@ -8,13 +8,14 @@ import (
 )
 
 const (
-	audioHop      = 160 // 10 ms at 16 kHz
-	audioFFTSize  = 256
-	audioOverlap  = audioFFTSize - audioHop // 96 samples
-	audioBins     = audioFFTSize/2 + 1      // 129 bins
-	aecFilterTaps = 512                     // 32 ms acoustic tail
-	aecHistSize   = 8192                    // 512 ms ring buffer (power of 2)
-	aecHistMask   = aecHistSize - 1
+	noiseWarmupBlocks = 130
+	audioHop          = 160 // 10 ms at 16 kHz
+	audioFFTSize      = 256
+	audioOverlap      = audioFFTSize - audioHop // 96 samples
+	audioBins         = audioFFTSize/2 + 1      // 129 bins
+	aecFilterTaps     = 512                     // 32 ms acoustic tail
+	aecHistSize       = 8192                    // 512 ms ring buffer (power of 2)
+	aecHistMask       = aecHistSize - 1
 )
 
 var ansWindow [audioFFTSize]float64
@@ -317,7 +318,7 @@ func (p *processor) block(mic, render []int16, speaking bool) ([]byte, bool) {
 	if usedNeural {
 		vadRMS = math.Sqrt(energy(ansOut[:]) / audioHop)
 	}
-	if vadRMS < p.noise || p.blocks < 130 {
+	if vadRMS < p.noise || p.blocks < noiseWarmupBlocks {
 		p.noise += 0.08 * (vadRMS - p.noise)
 	} else {
 		p.noise += 0.002 * (min(vadRMS, p.noise*3+10) - p.noise)
@@ -326,7 +327,7 @@ func (p *processor) block(mic, render []int16, speaking bool) ([]byte, bool) {
 	if speaking {
 		threshold = max(90., p.noise*2.8)
 	}
-	voiced := p.blocks > 130 && vadRMS > threshold && vadRMS*p.gain > 180
+	voiced := p.blocks > noiseWarmupBlocks && vadRMS > threshold && vadRMS*p.gain > 180
 	if echoSuppressed {
 		voiced = false
 	}

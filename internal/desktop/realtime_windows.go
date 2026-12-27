@@ -261,13 +261,45 @@ func (s *session) handle(e event) error {
 	return nil
 }
 
+func playbackReference(ctx context.Context, systemAEC bool) chan []byte {
+	render := make(chan []byte, 400)
+	if systemAEC {
+		go func() { _ = recordSystemLoopback(ctx, render) }()
+	}
+	return render
+}
+
+func (p *processor) enableDenoise() *gtcrnDenoiser {
+	dn, err := newGTCRNDenoiser()
+	if err == nil {
+		p.neuralNS = dn.processBlock
+	}
+	return dn
+}
+
+func (p *processor) micBlock(data []byte, render <-chan []byte, speaking bool) ([]byte, bool, float64) {
+	var echo []byte
+	select {
+	case echo = <-render:
+	default:
+	}
+	var raw, ref [audioHop]int16
+	var power float64
+	for i := range audioHop {
+		raw[i] = int16(binary.LittleEndian.Uint16(data[2*i:]))
+		power += float64(raw[i]) * float64(raw[i])
+		if len(echo) != 0 {
+			ref[i] = int16(binary.LittleEndian.Uint16(echo[2*i:]))
+		}
+	}
+	clean, voice := p.block(raw[:], ref[:], speaking)
+	return clean, voice, math.Sqrt(power / audioHop)
+}
+
 func (s *session) listen(verifier *voiceprintVerifier) {
 	var proc processor
 	if s.mic && s.opt.NeuralDenoise {
-		if dn, err := newGTCRNDenoiser(); err == nil {
-			defer dn.close()
-			proc.neuralNS = dn.processBlock
-		}
+		defer proc.enableDenoise().close()
 	}
 	var d detector
 	quietBlocks := micQuietBlocks
@@ -319,27 +351,10 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 			return
 		case data = <-s.blocks:
 		}
-		var raw, ref [160]int16
-		var render []byte
-		select {
-		case render = <-s.render:
-		default:
-		}
-		for i := range len(data) / 2 {
-			raw[i] = int16(binary.LittleEndian.Uint16(data[i*2:]))
-			if len(render) != 0 {
-				ref[i] = int16(binary.LittleEndian.Uint16(render[i*2:]))
-			}
-		}
 		clean, voice := data, false
-		var rms float64
 		if s.mic {
-			clean, voice = proc.block(raw[:], ref[:], d.turn != nil)
-			var power float64
-			for _, v := range raw {
-				power += float64(v) * float64(v)
-			}
-			rms = math.Sqrt(power / 160)
+			var rms float64
+			clean, voice, rms = proc.micBlock(data, s.render, d.turn != nil)
 			if s.opt.micMuted != nil && s.opt.micMuted.Load() {
 				voice = false
 			}
@@ -349,8 +364,9 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 			}
 		} else {
 			var power float64
-			for _, v := range raw {
-				power += float64(v) * float64(v)
+			for i := range audioHop {
+				v := float64(int16(binary.LittleEndian.Uint16(data[2*i:])))
+				power += v * v
 			}
 			voice = power > 160*180*180
 		}
@@ -706,12 +722,7 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 		closed <- sc.Err()
 	}()
 	if mic {
-		s.render = make(chan []byte, 400)
-		if o.SystemAEC {
-			go func() {
-				_ = recordSystemLoopback(ctx, s.render)
-			}()
-		}
+		s.render = playbackReference(ctx, o.SystemAEC)
 		go func() { closed <- record(ctx, s.blocks) }()
 	}
 	if o.Video {

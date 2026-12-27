@@ -1105,7 +1105,7 @@
 
               <div class="vp-prompt">
                 <div class="vp-prompt-bar">
-                  <span id="vpPromptHint">点击下方录制按钮后，请用平时语速朗读例句：</span>
+                  <span id="vpPromptHint">点击录制后先保持安静，倒计时开始再朗读例句：</span>
                   <button class="btn btn-ghost" id="btnNextVPQuote" style="height:22px;padding:0 8px;font-size:11px">换一句</button>
                 </div>
                 <div class="vp-quote" id="vpSampleText">「你好天航，请帮我打开浏览器，并整理今天的待办事项。」</div>
@@ -1114,7 +1114,7 @@
               <div class="vp-meter-wrap" id="vpMeterWrap">
                 <div class="vp-prog-track"><div class="vp-prog-fill" id="vpProgFill"></div></div>
                 <div class="vp-mic-row">
-                  <span id="vpCountdown">正在录音 · 剩余 4.0 秒</span>
+                  <span id="vpCountdown">正在校准环境噪声，请保持安静…</span>
                   <div class="vp-mic-track"><div class="vp-mic-fill" id="vpMicFill"></div></div>
                 </div>
               </div>
@@ -1248,7 +1248,7 @@ function renderState() {
   const vpStatus = $("vpStatus");
   if (vpStatus) {
     if (s.vpEnrolling) {
-      vpStatus.textContent = "正在录制…";
+      vpStatus.textContent = "正在校准…";
       vpStatus.className = "vp-pill rec";
     } else if (s.vpEnrolled) {
       vpStatus.textContent = s.vpUpdatedAt ? `✓ 已录制成功 · ${s.vpUpdatedAt}` : "✓ 已录制成功";
@@ -1261,13 +1261,13 @@ function renderState() {
   const vpPromptHint = $("vpPromptHint");
   if (vpPromptHint) {
     vpPromptHint.textContent = s.vpEnrolling
-      ? "正在录音，请用平时语速自然朗读下方例句："
-      : "点击下方录制按钮后，请用平时语速朗读例句：";
+      ? "请先保持安静，等待录音倒计时…"
+      : "点击录制后先保持安静，倒计时开始再朗读例句：";
   }
   const enrollBtn = $("btnEnrollVP");
   if (enrollBtn) {
     enrollBtn.disabled = !!s.vpEnrolling;
-    enrollBtn.textContent = s.vpEnrolling ? "录制中，请朗读例句…" : (s.vpEnrolled ? "重新录制声纹 (4秒)" : "录制我的声纹 (4秒)");
+    enrollBtn.textContent = s.vpEnrolling ? "录制中…" : (s.vpEnrolled ? "重新录制声纹 (4秒)" : "录制我的声纹 (4秒)");
   }
   const clearBtn = $("btnClearVP");
   if (clearBtn) {
@@ -1415,11 +1415,17 @@ window.skySync = (payload) => {
   if (payload.logs) renderLogs(payload.logs);
 };
 
-window.skyMic = (rms, voiced) => {
+window.skyMic = (rms, voiced, enrollmentMs) => {
   appState.rms = rms;
   appState.voiced = voiced;
   targetEnergy = Math.min(1, rms / 1100);
-  if (appState.vpEnrolling && $("vpMicFill")) {
+  if (appState.vpEnrolling && enrollmentMs >= 0) {
+    $("vpStatus").textContent = "正在录制…";
+    $("vpPromptHint").textContent = "现在请用平时语速朗读下方例句：";
+    $("vpProgFill").style.width = (enrollmentMs / 40) + "%";
+    $("vpCountdown").textContent = enrollmentMs < 4000
+      ? "正在录音 · 剩余 " + ((4000 - enrollmentMs) / 1000).toFixed(1) + " 秒"
+      : "正在提取声纹特征…";
     const pct = Math.min(100, Math.round((rms / 900) * 100));
     $("vpMicFill").style.width = `${pct}%`;
   }
@@ -1464,7 +1470,6 @@ if ($("btnNextVPQuote")) {
   };
 }
 
-let vpTimer = null;
 function setVPFeedback(kind, msg) {
   const el = $("vpFeedback");
   if (!el) return;
@@ -1476,25 +1481,16 @@ async function runEnrollVP() {
   setVPFeedback("", "");
   appState.vpEnrolling = true;
   renderState();
-  const startAt = Date.now();
-  const totalMs = 4000;
-  clearInterval(vpTimer);
-  if ($("vpProgFill")) $("vpProgFill").style.width = "0%";
-  if ($("vpMicFill")) $("vpMicFill").style.width = "0%";
-  if ($("vpCountdown")) $("vpCountdown").textContent = "正在录音 · 剩余 4.0 秒";
-  vpTimer = setInterval(() => {
-    const elapsed = Date.now() - startAt;
-    const pct = Math.min(100, (elapsed / totalMs) * 100);
-    const rem = Math.max(0, (totalMs - elapsed) / 1000);
-    if ($("vpProgFill")) $("vpProgFill").style.width = `${pct.toFixed(1)}%`;
-    if ($("vpCountdown")) {
-      $("vpCountdown").textContent = rem > 0 ? `正在录音 · 剩余 ${rem.toFixed(1)} 秒` : "正在提取声纹特征…";
-    }
-  }, 80);
-
-  const err = await window.goEnrollVoiceprint();
-  clearInterval(vpTimer);
-  vpTimer = null;
+  $("vpProgFill").style.width = "0%";
+  $("vpMicFill").style.width = "0%";
+  $("vpCountdown").textContent = "正在校准环境噪声，请保持安静…";
+  try {
+    await window.goEnrollVoiceprint();
+  } catch (err) {
+    window.skyEnrollmentDone(String(err));
+  }
+}
+window.skyEnrollmentDone = (err) => {
   appState.vpEnrolling = false;
   if ($("vpProgFill")) $("vpProgFill").style.width = err ? "0%" : "100%";
   if ($("vpMicFill")) $("vpMicFill").style.width = "0%";
@@ -1507,7 +1503,7 @@ async function runEnrollVP() {
     setVPFeedback("ok", "✓ 声纹已录制成功！已保存到本地并自动开启声纹锁。");
     toast("声纹已录制成功");
   }
-}
+};
 if ($("btnEnrollVP")) $("btnEnrollVP").onclick = runEnrollVP;
 if ($("btnClearVP")) {
   $("btnClearVP").onclick = async () => {

@@ -126,6 +126,63 @@ func TestEmbeddedCAMPPlusVoiceprintAndDiscrimination(t *testing.T) {
 	}
 }
 
+func TestSharedMicVoiceprint(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	process := func(text string) []byte {
+		raw, err := synth(text)
+		if err != nil {
+			t.Skipf("SAPI unavailable: %v", err)
+		}
+		var p processor
+		dn := p.enableDenoise()
+		if dn == nil {
+			t.Fatal("GTCRN unavailable")
+		}
+		defer dn.close()
+		var d detector
+		var out []byte
+		active := 0
+		for range noiseWarmupBlocks {
+			_, voice, _ := p.micBlock(make([]byte, audioHop*2), nil, false)
+			if voice {
+				t.Fatal("calibration classified as speech")
+			}
+		}
+		for len(raw) >= audioHop*2 {
+			clean, voice, _ := p.micBlock(raw[:audioHop*2], nil, d.turn != nil)
+			d.feed(clean, voice, micQuietBlocks)
+			if voice {
+				active += audioHop
+			}
+			out = append(out, clean...)
+			raw = raw[audioHop*2:]
+		}
+		if active < 12000 {
+			t.Fatalf("only %d active samples", active)
+		}
+		return out
+	}
+	a := process("Hello SkyDrift, open the web browser and check the weather today.")
+	b := process("Please open Notepad and write a short summary for the meeting.")
+	if _, err := enrollVoiceprintFromPCM([][]byte{a}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := newVoiceprintVerifier(defaultVPThresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ms := range []int{400, 800, 1200, len(b) / 32} {
+		if ms*32 > len(b) {
+			t.Fatal("short test audio")
+		}
+		ok, score, err := v.verify(b[:ms*32])
+		if err != nil || ms == len(b)/32 && !ok {
+			t.Fatal(ms, score, err)
+		}
+		t.Logf("shared microphone chain %dms: %.3f", ms, score)
+	}
+}
+
 func TestLockedMicrophoneFailsClosed(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	opt := Options{Live: true, Session: "test", Voiceprint: true}
