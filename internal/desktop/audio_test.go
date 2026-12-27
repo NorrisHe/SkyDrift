@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"encoding/binary"
+	"math"
 	"math/rand/v2"
 	"testing"
 )
@@ -147,5 +149,101 @@ func TestEndpointHints(t *testing.T) {
 		if endpointBlocks(100, hint) != 100 {
 			t.Fatal("PCM boundary changed")
 		}
+	}
+}
+
+func pcmEnergy(b []byte) float64 {
+	var sum float64
+	for i := 0; i+1 < len(b); i += 2 {
+		v := float64(int16(binary.LittleEndian.Uint16(b[i:])))
+		sum += v * v
+	}
+	return sum / float64(len(b)/2)
+}
+
+func Test3A_ANSAndAGCSilenceStability(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 13))
+	var p processor
+	var silence [160]int16
+	var rawNoiseE, cleanNoiseE float64
+	// 200 blocks (2s) of steady room/fan noise (~350 RMS)
+	for b := range 200 {
+		var mic [160]int16
+		for i := range mic {
+			mic[i] = int16(rng.IntN(1200) - 600)
+		}
+		out, voiced := p.block(mic[:], silence[:], false)
+		if b >= 140 {
+			if voiced {
+				t.Fatalf("steady background noise triggered false speech at block %d", b)
+			}
+			var r float64
+			for _, v := range mic {
+				r += float64(v) * float64(v)
+			}
+			rawNoiseE += r / 160
+			cleanNoiseE += pcmEnergy(out)
+		}
+	}
+	attenDB := 10 * math.Log10(rawNoiseE/(cleanNoiseE+1e-9))
+	t.Logf("NS noise attenuation: %.1f dB (gain=%.2f)", attenDB, p.gain)
+	if attenDB < 6.0 {
+		t.Fatalf("expected >= 6 dB NS attenuation on steady noise, got %.1f dB", attenDB)
+	}
+	if p.gain > 1.2 {
+		t.Fatalf("AGC must not boost gain during silent noise, got %.2f", p.gain)
+	}
+	// Now inject voiced speech (400 Hz tone, amplitude ~1600, SNR ~10 dB over noise) and verify AGC boosts it cleanly.
+	var speechRMS float64
+	for b := range 80 {
+		var mic [160]int16
+		for i := range mic {
+			tSec := float64(b*160+i) / 16000.0
+			mic[i] = int16(1600 * math.Sin(2*math.Pi*400*tSec))
+		}
+		out, _ := p.block(mic[:], silence[:], true)
+		if b >= 60 {
+			speechRMS += math.Sqrt(pcmEnergy(out))
+		}
+	}
+	speechRMS /= 20
+	t.Logf("AGC boosted speech RMS: %.0f (gain=%.2f)", speechRMS, p.gain)
+	if p.gain < 1.5 || speechRMS < 1800 {
+		t.Fatalf("expected AGC to boost quiet speech, rms=%.0f gain=%.2f", speechRMS, p.gain)
+	}
+}
+
+func Test3A_AEC_ERLE(t *testing.T) {
+	rng := rand.New(rand.NewPCG(21, 99))
+	render := make([]int16, 400*160)
+	var p processor
+	var micEchoE, outEchoE float64
+	for b := range 400 {
+		var mic [160]int16
+		for i := range mic {
+			j := b*160 + i
+			render[j] = int16(rng.IntN(16000) - 8000)
+			if j >= 652 {
+				// Simulated multi-tap external speaker room echo
+				mic[i] = int16(0.45*float64(render[j-640]) + 0.18*float64(render[j-652]))
+			}
+		}
+		out, voiced := p.block(mic[:], render[b*160:(b+1)*160], false)
+		if b >= 300 {
+			if voiced {
+				t.Fatalf("pure external speaker echo triggered VAD at block %d", b)
+			}
+			var r float64
+			for _, v := range mic {
+				r += float64(v) * float64(v)
+			}
+			micEchoE += r / 160
+			outEchoE += pcmEnergy(out)
+		}
+	}
+	erleDB := 10 * math.Log10(micEchoE/(outEchoE+1e-9))
+	t.Logf("AEC ERLE: %.1f dB", erleDB)
+	if erleDB < 15.0 {
+		t.Fatalf("expected >= 15 dB AEC ERLE, got %.1f dB", erleDB)
 	}
 }

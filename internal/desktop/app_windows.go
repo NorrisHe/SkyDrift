@@ -163,7 +163,7 @@ func defaultUIConfig(seed Options, mic, speak bool) UIConfig {
 		Live:         true,
 		Video:        true,
 		Microphone:   true,
-		Speak:        true,
+		Speak:        false,
 		KeyboardOnly: false,
 		ShowHUD:      true,
 	}

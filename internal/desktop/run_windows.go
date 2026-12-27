@@ -164,6 +164,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 			return "", err
 		}
 	}
+	waitUserRelease(ctx, 350*time.Millisecond)
 	w.GetAsyncKeyState(27)
 	g := guard{freeze: o.freeze, win: win, point: cursor(), screen: bounds()}
 	if o.Video {
@@ -423,7 +424,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				return "", err
 			}
 		}
-		if cursor() != g.point || bounds() != g.screen {
+		if cursorMoved(cursor(), g.point) || bounds() != g.screen {
 			return "", errors.New("desktop changed")
 		}
 		g.win = foreground()

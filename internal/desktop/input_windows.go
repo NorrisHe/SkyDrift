@@ -25,6 +25,38 @@ type guard struct {
 	screen image.Rectangle
 }
 
+func cursorMoved(a, b image.Point) bool {
+	dx, dy := a.X-b.X, a.Y-b.Y
+	if dx < 0 {
+		dx = -dx
+	}
+	if dy < 0 {
+		dy = -dy
+	}
+	return dx > 12 || dy > 12
+}
+
+func waitUserRelease(ctx context.Context, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		held := false
+		for _, k := range []int32{1, 2, 13, 16, 17, 18, 91, 92} {
+			if w.GetAsyncKeyState(k) < 0 {
+				held = true
+				break
+			}
+		}
+		if !held {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
 func (g guard) check(ctx context.Context) error {
 	for g.freeze != nil && g.freeze.Load() {
 		select {
@@ -41,7 +73,8 @@ func (g guard) check(ctx context.Context) error {
 			return err
 		}
 	}
-	if g.win.Handle == 0 || foreground() != g.win || cursor() != g.point || bounds() != g.screen || w.GetAsyncKeyState(27)&-32767 != 0 {
+	cur := foreground()
+	if g.win.Handle == 0 || cur.Handle != g.win.Handle || cur.PID != g.win.PID || cursorMoved(cursor(), g.point) || bounds() != g.screen || w.GetAsyncKeyState(27)&-32767 != 0 {
 		return errors.New("desktop changed or interrupted")
 	}
 	for _, k := range []int32{1, 2, 16, 17, 18, 91, 92} {
@@ -182,18 +215,33 @@ func launch(ctx context.Context, name, root string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	prev := foreground()
 	cmd := exec.Command(args[0], args[1:]...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go cmd.Wait()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(1600 * time.Millisecond):
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(120 * time.Millisecond):
+		}
+		cur := foreground()
+		if doc != "" {
+			if strings.Contains(cur.Title, doc) || strings.Contains(cur.Title, "Notepad") || strings.Contains(cur.Title, "记事本") {
+				return nil
+			}
+		} else if cur.Handle != 0 && cur.Handle != prev.Handle {
+			return nil
+		}
 	}
-	if doc != "" && !strings.Contains(foreground().Title, doc) {
-		return errors.New("new document did not gain focus")
+	if doc != "" {
+		cur := foreground()
+		if !strings.Contains(cur.Title, doc) && !strings.Contains(cur.Title, "Notepad") && !strings.Contains(cur.Title, "记事本") {
+			return errors.New("new document did not gain focus")
+		}
 	}
 	return nil
 }
@@ -301,7 +349,8 @@ func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_
 		delta := to.Sub(from)
 		steps := max(delta.X, -delta.X, delta.Y, -delta.Y)/5 + 1
 		for j := 1; j <= steps; j++ {
-			if ctx.Err() != nil || g.freeze != nil && g.freeze.Load() || cursor() != last || foreground() != g.win || w.GetAsyncKeyState(27)&-32767 != 0 || bounds() != g.screen {
+			cur := foreground()
+			if ctx.Err() != nil || g.freeze != nil && g.freeze.Load() || cursor() != last || cur.Handle != g.win.Handle || cur.PID != g.win.PID || w.GetAsyncKeyState(27)&-32767 != 0 || bounds() != g.screen {
 				return errors.New("drag interrupted")
 			}
 			last = from.Add(delta.Mul(j).Div(steps))

@@ -123,7 +123,7 @@ func (s *session) finish(status, reason string) {
 	r.Reason = reason
 	text := resultText(status)
 	r.Output = []message{{"content": []message{{"type": "output_text", "text": text}}}}
-	if (r.Mode == "immediate" || r.Mode == "async") && reason != "barge_in" && reason != "replaced" && reason != "disconnected" {
+	if (r.Mode == "immediate" || r.Mode == "async") && status == "completed" {
 		s.say(r, "result", text)
 	}
 	doneMsg := message{"response": r}
@@ -656,7 +656,12 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 					s.lastStepAt = now
 					s.emit("response.progress", prog)
 				case res.err != nil:
-					s.finish("paused", res.err.Error())
+					msg := res.err.Error()
+					if strings.Contains(msg, "interrupted") || strings.Contains(msg, "user input active") || strings.Contains(msg, "desktop changed") {
+						s.finish("paused", msg)
+					} else {
+						s.finish("failed", msg)
+					}
 				case res.status == "model_done":
 					s.finish("completed", "model_done")
 				default:
