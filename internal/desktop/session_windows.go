@@ -59,6 +59,8 @@ type Options struct {
 	Goal, PCM, Session, Start, Remember, ForgetKey string
 	Audio                                          []byte
 	Live, Keyboard, Resume, Video                  bool
+	NeuralDenoise, SystemAEC, Voiceprint           bool
+	VoiceprintThreshold                            float64
 	Steps, Delay                                   int
 	Progress                                       func(string)
 	OnStep                                         func(StepMetrics)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -120,16 +121,20 @@ type notifyIconDataW struct {
 
 // UIConfig stores persisted settings editable from the native Main Console.
 type UIConfig struct {
-	LocalIP      string `json:"local_ip"`
-	GatewayIP    string `json:"gateway_ip"`
-	Port         int    `json:"port"`
-	Session      string `json:"session"`
-	Live         bool   `json:"live"`
-	Video        bool   `json:"video"`
-	Microphone   bool   `json:"microphone"`
-	Speak        bool   `json:"speak"`
-	KeyboardOnly bool   `json:"keyboard_only"`
-	ShowHUD      bool   `json:"show_hud"`
+	LocalIP       string  `json:"local_ip"`
+	GatewayIP     string  `json:"gateway_ip"`
+	Port          int     `json:"port"`
+	Session       string  `json:"session"`
+	Live          bool    `json:"live"`
+	Video         bool    `json:"video"`
+	Microphone    bool    `json:"microphone"`
+	Speak         bool    `json:"speak"`
+	KeyboardOnly  bool    `json:"keyboard_only"`
+	ShowHUD       bool    `json:"show_hud"`
+	NeuralDenoise bool    `json:"neural_denoise"`
+	SystemAEC     bool    `json:"system_aec"`
+	Voiceprint    bool    `json:"voiceprint"`
+	VPThreshold   float64 `json:"vp_threshold"`
 }
 
 func detectLocalTailscaleIP() string {
@@ -204,23 +209,31 @@ func uiConfigPath() (string, error) {
 }
 
 func defaultUIConfig(seed Options, mic, speak bool) UIConfig {
+	_, vpErr := loadVoiceprint()
 	cfg := UIConfig{
-		LocalIP:      detectLocalTailscaleIP(),
-		GatewayIP:    "127.0.0.1",
-		Port:         18935,
-		Session:      "local",
-		Live:         true,
-		Video:        true,
-		Microphone:   true,
-		Speak:        false,
-		KeyboardOnly: false,
-		ShowHUD:      true,
+		LocalIP:       detectLocalTailscaleIP(),
+		GatewayIP:     "127.0.0.1",
+		Port:          18935,
+		Session:       "local",
+		Live:          true,
+		Video:         true,
+		Microphone:    true,
+		Speak:         false,
+		KeyboardOnly:  false,
+		ShowHUD:       true,
+		NeuralDenoise: true,
+		SystemAEC:     true,
+		Voiceprint:    vpErr == nil,
+		VPThreshold:   defaultVPThresh,
 	}
 	if p, err := uiConfigPath(); err == nil {
 		if raw, err := os.ReadFile(p); err == nil {
 			raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 			_ = json.Unmarshal(raw, &cfg)
 		}
+	}
+	if cfg.VPThreshold <= 0.1 || cfg.VPThreshold >= 0.95 {
+		cfg.VPThreshold = defaultVPThresh
 	}
 	if seed.Network.Local != "" && seed.Network.Local != "127.0.0.1" {
 		cfg.LocalIP = seed.Network.Local
@@ -297,6 +310,7 @@ type wfRowJSON struct {
 	Window     string      `json:"window,omitempty"`
 	Tags       []string    `json:"tags,omitempty"`
 	T1Ms       float64     `json:"t1Ms,omitempty"`
+	VPScore    float64     `json:"vpScore,omitempty"`
 }
 
 type logEntryJSON struct {
@@ -306,19 +320,22 @@ type logEntryJSON struct {
 }
 
 type statePayload struct {
-	Running    bool           `json:"running"`
-	Muted      bool           `json:"muted"`
-	Phase      string         `json:"phase"`
-	StatusText string         `json:"statusText"`
-	Intent     string         `json:"intent"`
-	Steps      int            `json:"steps"`
-	T1Ms       float64        `json:"t1Ms"`
-	T2Ms       float64        `json:"t2Ms"`
-	SSIMHits   int            `json:"ssimHits"`
-	SSIMTotal  int            `json:"ssimTotal"`
-	Cfg        UIConfig       `json:"cfg"`
-	Waterfall  []wfRowJSON    `json:"waterfall"`
-	Logs       []logEntryJSON `json:"logs"`
+	Running     bool           `json:"running"`
+	Muted       bool           `json:"muted"`
+	Phase       string         `json:"phase"`
+	StatusText  string         `json:"statusText"`
+	Intent      string         `json:"intent"`
+	Steps       int            `json:"steps"`
+	T1Ms        float64        `json:"t1Ms"`
+	T2Ms        float64        `json:"t2Ms"`
+	SSIMHits    int            `json:"ssimHits"`
+	SSIMTotal   int            `json:"ssimTotal"`
+	VPEnrolled  bool           `json:"vpEnrolled"`
+	VPUpdatedAt string         `json:"vpUpdatedAt"`
+	VPEnrolling bool           `json:"vpEnrolling"`
+	Cfg         UIConfig       `json:"cfg"`
+	Waterfall   []wfRowJSON    `json:"waterfall"`
+	Logs        []logEntryJSON `json:"logs"`
 }
 
 type hitBox struct {
@@ -346,6 +363,9 @@ type uiSnapshot struct {
 	barIdx      int
 	muted       bool
 	cfg         UIConfig
+	vpEnrolled  bool
+	vpUpdatedAt string
+	vpEnrolling bool
 	hudHover    string
 	wfSeq       int
 	waterfall   []wfRowJSON
@@ -359,6 +379,11 @@ type uiState struct {
 }
 
 func newUIState(cfg UIConfig) *uiState {
+	enrolled, updated := false, ""
+	if p, err := loadVoiceprint(); err == nil && p != nil {
+		enrolled = true
+		updated = p.UpdatedAt
+	}
 	return &uiState{
 		uiSnapshot: uiSnapshot{
 			phase:       "STOPPED",
@@ -366,6 +391,8 @@ func newUIState(cfg UIConfig) *uiState {
 			accentColor: colRGB(136, 150, 168),
 			intent:      "IDLE",
 			cfg:         cfg,
+			vpEnrolled:  enrolled,
+			vpUpdatedAt: updated,
 		},
 	}
 }
@@ -374,19 +401,22 @@ func (s *uiState) snapshotPayload() statePayload {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return statePayload{
-		Running:    s.running,
-		Muted:      s.muted,
-		Phase:      s.phase,
-		StatusText: s.statusText,
-		Intent:     s.intent,
-		Steps:      s.steps,
-		T1Ms:       s.t1Ms,
-		T2Ms:       s.t2Ms,
-		SSIMHits:   s.ssimHits,
-		SSIMTotal:  s.ssimTotal,
-		Cfg:        s.cfg,
-		Waterfall:  append([]wfRowJSON(nil), s.waterfall...),
-		Logs:       append([]logEntryJSON(nil), s.logs...),
+		Running:     s.running,
+		Muted:       s.muted,
+		Phase:       s.phase,
+		StatusText:  s.statusText,
+		Intent:      s.intent,
+		Steps:       s.steps,
+		T1Ms:        s.t1Ms,
+		T2Ms:        s.t2Ms,
+		SSIMHits:    s.ssimHits,
+		SSIMTotal:   s.ssimTotal,
+		VPEnrolled:  s.vpEnrolled,
+		VPUpdatedAt: s.vpUpdatedAt,
+		VPEnrolling: s.vpEnrolling,
+		Cfg:         s.cfg,
+		Waterfall:   append([]wfRowJSON(nil), s.waterfall...),
+		Logs:        append([]logEntryJSON(nil), s.logs...),
 	}
 }
 
@@ -449,6 +479,25 @@ func (s *uiState) applyEvent(m map[string]any) {
 		s.phase = "IDLE"
 		s.accentColor = colRGB(16, 232, 164)
 		s.statusText = "短杂音已忽略"
+	case "input_audio_buffer.rejected":
+		score := numField(m, "score")
+		thresh := numField(m, "threshold")
+		s.phase = "IDLE"
+		s.accentColor = colRGB(245, 166, 35)
+		s.statusText = fmt.Sprintf("非本人声纹已拦截 (%.2f < %.2f)", score, thresh)
+		s.pushBarLocked(wfRowJSON{
+			Kind:       "rejected",
+			Label:      fmt.Sprintf("声纹拦截 · %.2f", score),
+			Intent:     "REJECTED",
+			Transcript: fmt.Sprintf("本地 CAM++ 拦截：声纹相似度 %.2f 低于阈值 %.2f（未发往服务器）", score, thresh),
+			VPScore:    score,
+			Tags:       []string{"VP-BLOCK"},
+			Segs: []wfSegJSON{
+				{Name: "Voiceprint", Cls: "s-cap", Ms: 20},
+			},
+			Total: 20,
+		})
+		s.pushLogLocked("warn", fmt.Sprintf("声纹拦截: 相似度=%.2f < %.2f（已本地过滤）", score, thresh))
 	case "input_audio_buffer.speech_stopped":
 		dur := numField(m, "duration_ms")
 		s.vadMs = numField(m, "vad_ms")
@@ -458,6 +507,7 @@ func (s *uiState) applyEvent(m map[string]any) {
 	case "input_audio_buffer.committed":
 		intent, _ := m["intent"].(string)
 		transcript, _ := m["transcript"].(string)
+		vpScore := numField(m, "vp_score")
 		s.intent = intent
 		s.intentMs = numField(m, "intent_ms")
 		if v := numField(m, "vad_ms"); v > 0 {
@@ -476,11 +526,17 @@ func (s *uiState) applyEvent(m map[string]any) {
 			s.accentColor = colRGB(16, 232, 164)
 			s.statusText = "意图 " + intent
 		}
+		var tags []string
+		if vpScore > 0 {
+			tags = append(tags, fmt.Sprintf("VP %.2f", vpScore))
+		}
 		s.pushBarLocked(wfRowJSON{
 			Kind:       "intent",
 			Label:      "Intent · " + intent,
 			Intent:     intent,
 			Transcript: transcript,
+			VPScore:    vpScore,
+			Tags:       tags,
 			Segs: []wfSegJSON{
 				{Name: "VAD", Cls: "s-vad", Ms: s.vadMs},
 				{Name: "Intent RPC", Cls: "s-intent", Ms: s.intentMs},
@@ -491,7 +547,11 @@ func (s *uiState) applyEvent(m map[string]any) {
 		if transcript != "" {
 			asrNote = fmt.Sprintf("  ASR=%q", transcript)
 		}
-		s.pushLogLocked("vio", fmt.Sprintf("意图=%s%s  VAD=%.0fms  Intent=%.0fms", intent, asrNote, s.vadMs, s.intentMs))
+		vpNote := ""
+		if vpScore > 0 {
+			vpNote = fmt.Sprintf("  VP=%.2f", vpScore)
+		}
+		s.pushLogLocked("vio", fmt.Sprintf("意图=%s%s%s  VAD=%.0fms  Intent=%.0fms", intent, asrNote, vpNote, s.vadMs, s.intentMs))
 	case "response.created":
 		if r, ok := m["response"].(*response); ok && r != nil {
 			s.activeID = r.ID
@@ -765,13 +825,17 @@ func (a *desktopApp) startService(cfg UIConfig) error {
 	}
 
 	opt := Options{
-		Network:  Network{Local: cfg.LocalIP, Peer: cfg.GatewayIP, Port: cfg.Port},
-		Session:  cfg.Session,
-		Live:     cfg.Live,
-		Video:    cfg.Video,
-		Keyboard: cfg.KeyboardOnly,
-		Steps:    60,
-		micMuted: &a.muted,
+		Network:             Network{Local: cfg.LocalIP, Peer: cfg.GatewayIP, Port: cfg.Port},
+		Session:             cfg.Session,
+		Live:                cfg.Live,
+		Video:               cfg.Video,
+		Keyboard:            cfg.KeyboardOnly,
+		NeuralDenoise:       cfg.NeuralDenoise,
+		SystemAEC:           cfg.SystemAEC,
+		Voiceprint:          cfg.Voiceprint,
+		VoiceprintThreshold: cfg.VPThreshold,
+		Steps:               60,
+		micMuted:            &a.muted,
 		onMic: func(rms float64, voiced bool) {
 			a.state.recordMic(rms, voiced)
 			a.pushMicToWeb(rms, voiced)
@@ -856,6 +920,142 @@ func (a *desktopApp) sendJSONL(v map[string]any) error {
 	}
 	_, err = pw.Write(append(data, '\n'))
 	return err
+}
+
+func (a *desktopApp) enrollVoiceprint() string {
+	a.state.mu.Lock()
+	if a.state.vpEnrolling {
+		a.state.mu.Unlock()
+		return "正在录制声纹中…"
+	}
+	wasRunning := a.state.running
+	cfg := a.state.cfg
+	a.state.vpEnrolling = true
+	a.state.statusText = "声纹录制中（4秒）· 请用正常语速说话…"
+	a.state.pushLogLocked("vio", "开始录制声纹（4秒）…")
+	a.state.mu.Unlock()
+	a.pushStateToWeb()
+
+	if wasRunning {
+		a.stopService()
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	defer func() {
+		a.state.mu.Lock()
+		a.state.vpEnrolling = false
+		a.state.mu.Unlock()
+		a.pushStateToWeb()
+	}()
+
+	ctx, cancel := context.WithTimeout(a.rootCtx, 4200*time.Millisecond)
+	defer cancel()
+	blocks := make(chan []byte, 450)
+	errCh := make(chan error, 1)
+	go func() { errCh <- record(ctx, blocks) }()
+
+	var dn *gtcrnDenoiser
+	if cfg.NeuralDenoise {
+		dn, _ = newGTCRNDenoiser()
+		if dn != nil {
+			defer dn.close()
+		}
+	}
+
+	var cleanPCM []byte
+	var rawF, outF [audioHop]float64
+	var activeSamples int
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case blk := <-blocks:
+			var sumSq float64
+			for i := range audioHop {
+				s := float64(int16(binary.LittleEndian.Uint16(blk[2*i:])))
+				rawF[i] = s
+				sumSq += s * s
+			}
+			rms := math.Sqrt(sumSq / audioHop)
+			a.state.recordMic(rms, rms > 220)
+			a.pushMicToWeb(rms, rms > 220)
+			if dn != nil && dn.processBlock(rawF[:], outF[:]) {
+				outBlk := make([]byte, audioHop*2)
+				var outSq float64
+				for i, x := range outF {
+					outSq += x * x
+					binary.LittleEndian.PutUint16(outBlk[2*i:], uint16(int16(max(-32768., min(32767., x)))))
+				}
+				if math.Sqrt(outSq/audioHop) > 160 {
+					activeSamples += audioHop
+				}
+				cleanPCM = append(cleanPCM, outBlk...)
+			} else {
+				if rms > 180 {
+					activeSamples += audioHop
+				}
+				cleanPCM = append(cleanPCM, blk...)
+			}
+		case err := <-errCh:
+			if err != nil && ctx.Err() == nil {
+				return "麦克风录制失败: " + err.Error()
+			}
+		case <-ctx.Done():
+		}
+	}
+	cancel()
+
+	if activeSamples < 12000 || len(cleanPCM) < minEnrollBytes {
+		return "音量过低或未检测到人声，请靠近麦克风重试"
+	}
+	mid := (len(cleanPCM) / 4) * 2
+	clips := [][]byte{cleanPCM}
+	if mid >= minEnrollBytes && len(cleanPCM)-mid >= minEnrollBytes {
+		clips = append(clips, cleanPCM[:mid], cleanPCM[mid:])
+	}
+	prof, err := enrollVoiceprintFromPCM(clips)
+	if err != nil {
+		return "声纹提取失败: " + err.Error()
+	}
+
+	cfg.Voiceprint = true
+	if cfg.VPThreshold <= 0.1 || cfg.VPThreshold >= 0.95 {
+		cfg.VPThreshold = defaultVPThresh
+	}
+	_ = saveUIConfig(cfg)
+	a.state.mu.Lock()
+	a.state.cfg = cfg
+	a.state.vpEnrolled = true
+	a.state.vpUpdatedAt = prof.UpdatedAt
+	a.state.statusText = "声纹已录入并启用声纹锁"
+	a.state.pushLogLocked("ok", fmt.Sprintf("声纹录入成功（%d 段融合，时间 %s），已自动开启声纹锁", prof.Samples, prof.UpdatedAt))
+	a.state.mu.Unlock()
+	a.pushStateToWeb()
+
+	if wasRunning {
+		_ = a.startService(cfg)
+	}
+	return ""
+}
+
+func (a *desktopApp) clearVoiceprintProfile() string {
+	if err := clearVoiceprint(); err != nil {
+		return err.Error()
+	}
+	a.state.mu.Lock()
+	wasRunning := a.state.running
+	cfg := a.state.cfg
+	cfg.Voiceprint = false
+	a.state.cfg = cfg
+	a.state.vpEnrolled = false
+	a.state.vpUpdatedAt = ""
+	a.state.pushLogLocked("info", "已清除本地声纹并关闭声纹锁")
+	a.state.mu.Unlock()
+	_ = saveUIConfig(cfg)
+	a.pushStateToWeb()
+	if wasRunning {
+		_ = a.startService(cfg)
+	}
+	return ""
 }
 
 func (a *desktopApp) sendTextCommand(text string) error {
@@ -1551,6 +1751,8 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 		app.state.mu.Unlock()
 		app.pushStateToWeb()
 	})
+	_ = wv.Bind("goEnrollVoiceprint", func() string { return app.enrollVoiceprint() })
+	_ = wv.Bind("goClearVoiceprint", func() string { return app.clearVoiceprintProfile() })
 
 	wv.SetHtml(consoleHTML)
 

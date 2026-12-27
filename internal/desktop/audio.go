@@ -95,6 +95,11 @@ type processor struct {
 	prevGamma  [audioBins]float64
 	ansReady   bool
 
+	// Optional neural speech enhancer (e.g. embedded GTCRN). When non-nil and
+	// successful, it replaces the spectral Wiener stage and runs prior to VAD
+	// so external speaker music is suppressed before triggering speech detection.
+	neuralNS func(in, out []float64) bool
+
 	// Shared VAD + AGC state
 	blocks int
 	noise  float64
@@ -305,24 +310,30 @@ func (p *processor) block(mic, render []int16, speaking bool) ([]byte, bool) {
 		}
 	}
 
-	// VAD decision on AEC output before spectral latency / AGC amplification.
-	aecRMS := math.Sqrt(aecEnergy / audioHop)
-	if aecRMS < p.noise || p.blocks < 130 {
-		p.noise += 0.08 * (aecRMS - p.noise)
+	// Stage 2: NS — Prefer neural speech enhancement (GTCRN) when configured so
+	// non-stationary music is suppressed before VAD; otherwise fall back to Wiener NS.
+	usedNeural := p.neuralNS != nil && p.neuralNS(aecOut[:], ansOut[:])
+	vadRMS := math.Sqrt(aecEnergy / audioHop)
+	if usedNeural {
+		vadRMS = math.Sqrt(energy(ansOut[:]) / audioHop)
+	}
+	if vadRMS < p.noise || p.blocks < 130 {
+		p.noise += 0.08 * (vadRMS - p.noise)
 	} else {
-		p.noise += 0.002 * (min(aecRMS, p.noise*3+10) - p.noise)
+		p.noise += 0.002 * (min(vadRMS, p.noise*3+10) - p.noise)
 	}
 	threshold := max(240., p.noise*4.0)
 	if speaking {
 		threshold = max(90., p.noise*2.8)
 	}
-	voiced := p.blocks > 130 && aecRMS > threshold && aecRMS*p.gain > 180
+	voiced := p.blocks > 130 && vadRMS > threshold && vadRMS*p.gain > 180
 	if echoSuppressed {
 		voiced = false
 	}
 
-	// Stage 2: NS — Spectral Wiener Noise Suppression
-	p.runANS(aecOut[:], ansOut[:], voiced)
+	if !usedNeural {
+		p.runANS(aecOut[:], ansOut[:], voiced)
+	}
 
 	// Stage 3: AGC — Speech-only adaptive gain + soft limiter
 	ansRMS := math.Sqrt(energy(ansOut[:]) / audioHop)

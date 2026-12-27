@@ -13,6 +13,7 @@ import (
 const (
 	wmOverlayUpdate = 0x8000 + 21
 	wmOverlayClose  = 0x8000 + 22
+	dtWordBreak     = 0x00000010
 	dtCalcRect      = 0x00000400
 	maxAnnotations  = 24
 )
@@ -603,18 +604,18 @@ func drawAnnotationLabel(dst *dibCanvas, screenDC, font uintptr, scale float64, 
 	if err != nil || len(u16) <= 1 {
 		return
 	}
-	// Measure text dimensions via a lightweight offscreen DC.
-	padX := int32(math.Round(12 * scale))
-	padY := int32(math.Round(7 * scale))
+	// Measure single- or multi-line text dimensions via a lightweight offscreen DC.
+	padX := int32(math.Round(14 * scale))
+	padY := int32(math.Round(9 * scale))
 	margin := int32(math.Round(10 * scale))
-	maxTextW := int32(math.Round(360 * scale))
+	maxTextW := int32(math.Round(460 * scale))
 	rc := winRect{0, 0, maxTextW, 0}
 	oldF, _, _ := pSelectObject.Call(dst.dc, font)
-	pDrawTextW.Call(dst.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtLeft|dtSingleLine)
+	pDrawTextW.Call(dst.dc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), dtCalcRect|dtLeft|dtWordBreak)
 	pSelectObject.Call(dst.dc, oldF)
 
-	textW := min(maxTextW, max(int32(24*scale), rc.Right-rc.Left+int32(4*scale)))
-	textH := max(int32(18*scale), rc.Bottom-rc.Top+int32(2*scale))
+	textW := min(maxTextW, max(int32(32*scale), rc.Right-rc.Left+int32(6*scale)))
+	textH := min(int32(math.Round(520*scale)), max(int32(20*scale), rc.Bottom-rc.Top+int32(4*scale)))
 	pillW := textW + padX*2
 	pillH := textH + padY*2
 	bufW := int(pillW + margin*2)
@@ -628,15 +629,15 @@ func drawAnnotationLabel(dst *dibCanvas, screenDC, font uintptr, scale float64, 
 	pillCV.clear(bg)
 
 	pillRect := winRect{margin, margin, margin + pillW, margin + pillH}
-	rad := 9.0 * scale
+	rad := 10.0 * scale
 	pillCV.roundRect(pillRect, rad, bg, fg, 1.6*scale)
 	// Crisp accent bar on the left edge inside the callout card.
-	bar := winRect{pillRect.Left + int32(3*scale), pillRect.Top + int32(5*scale), pillRect.Left + int32(6*scale), pillRect.Bottom - int32(5*scale)}
+	bar := winRect{pillRect.Left + int32(3*scale), pillRect.Top + int32(6*scale), pillRect.Left + int32(6*scale), pillRect.Bottom - int32(6*scale)}
 	pillCV.roundRect(bar, 2.0*scale, fg, colRGBA(0, 0, 0, 0), 0)
 
 	textRect := winRect{pillRect.Left + padX, pillRect.Top + padY, pillRect.Right - padX + int32(4*scale), pillRect.Bottom - padY}
-	pillCV.drawText(font, label, textRect, fg, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
-	pillCV.finalizeLayeredMask(pillRect, rad, 236)
+	pillCV.drawText(font, label, textRect, fg, dtLeft|dtWordBreak)
+	pillCV.finalizeLayeredMask(pillRect, rad, 238)
 
 	dstX := anchor.X - bufW/2
 	dstY := anchor.Y - bufH + int(margin)

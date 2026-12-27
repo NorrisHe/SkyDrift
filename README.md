@@ -6,7 +6,7 @@ Low-latency voice and vision agent for Windows desktops.
 
 | Path | Runs on | Role |
 |---|---|---|
-| `cmd/skydrift`, `internal/desktop` | Windows | Native GUI + click-through floating HUD, full-screen transparent annotation overlay (circle/box/arrow/path/text/recolor), 3A mic DSP, H.264 screen stream + SSIM reuse, UI Automation tree, safety guards, and input execution. |
+| `cmd/skydrift`, `internal/desktop` | Windows | Native GUI + click-through floating HUD, full-screen transparent annotation overlay (circle/box/arrow/path/text/recolor), embedded GTCRN neural denoiser + 3D-Speaker CAM++ voiceprint lock + WASAPI Loopback system AEC, H.264 screen stream + SSIM reuse, UI Automation tree, safety guards, and input execution. |
 | `cmd/gateway`, `internal/rtc` | Linux GPU | KCP signaling + ordered Pion WebRTC data channels, H.264 frame buffering, and LRU peer tracking. |
 | `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, adaptive thinking, and speculative prefill with animated-stream backoff. |
 | `tests/e2e/` | Windows | Optional Playwright long-task benchmark runner. |

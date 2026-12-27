@@ -856,6 +856,7 @@
               <button class="chip" data-cmd="打开浏览器">打开浏览器</button>
               <button class="chip" data-cmd="打开记事本">打开记事本</button>
               <button class="chip" data-cmd="打开计算器">打开计算器</button>
+              <button class="chip" id="btnHeroVP" style="margin-left:auto;border-color:rgba(167,139,250,0.4);color:#d8b4fe">未录声纹 · 点击录制</button>
             </div>
           </div>
 
@@ -958,6 +959,37 @@
             <div class="tg-info"><span class="tg-name">顶部灵动悬浮窗</span><span class="tg-desc">置顶不抢焦点，且对截屏与录屏完全隐身</span></div>
             <div class="switch"></div>
           </div>
+          <div class="toggle-row" id="tgNeuralNS" data-key="neural_denoise" data-on="true">
+            <div class="tg-info"><span class="tg-name">GTCRN 神经降噪（抗外放音乐）</span><span class="tg-desc">内置 16 kHz 流式人声增强模型，本地抑制音乐与背景人声</span></div>
+            <div class="switch"></div>
+          </div>
+          <div class="toggle-row" id="tgSysAEC" data-key="system_aec" data-on="true">
+            <div class="tg-info"><span class="tg-name">本机系统回声消除 (WASAPI)</span><span class="tg-desc">实时回采本机扬声器播放音频，抵消电脑外放音乐与视频</span></div>
+            <div class="switch"></div>
+          </div>
+          <div class="toggle-row" id="tgVP" data-key="voiceprint" data-on="false">
+            <div class="tg-info"><span class="tg-name">声纹锁（仅听我的声音）</span><span class="tg-desc">内置 3D-Speaker CAM++ 本地校验，非本人声音不发往服务端</span></div>
+            <div class="switch"></div>
+          </div>
+
+          <div style="margin-top:10px;padding:12px;border-radius:10px;background:rgba(167,139,250,0.06);border:1px solid rgba(167,139,250,0.22);display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span style="font-size:12.5px;font-weight:600;color:#e6edf5">个人声纹档案</span>
+              <span id="vpStatus" style="font:500 11px var(--font-mono);color:var(--muted)">尚未录入</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);line-height:1.45">
+              点击录制后请用平时语速连续朗读 4 秒（例如：「你好天航，帮我打开浏览器并整理桌面任务」），仅在本地保存 192 维声纹特征，不保留录音。
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-primary" id="btnEnrollVP" style="height:32px;font-size:12px">录制我的声纹 (4秒)</button>
+              <button class="btn btn-ghost" id="btnClearVP" style="height:32px;font-size:12px">清除声纹</button>
+              <select id="cfgVPThresh" style="margin-left:auto;height:32px;padding:0 10px;border-radius:8px;background:rgba(6,10,16,0.9);color:#e6edf5;border:1px solid var(--border);font:500 11.5px var(--font-mono)">
+                <option value="0.42">阈值: 宽松 (0.42)</option>
+                <option value="0.52" selected>阈值: 标准 (0.52)</option>
+                <option value="0.62">阈值: 严格 (0.62)</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <div class="card settings-footer">
@@ -999,8 +1031,15 @@ let appState = {
     microphone: true,
     speak: true,
     keyboard_only: false,
-    show_hud: true
-  }
+    show_hud: true,
+    neural_denoise: true,
+    system_aec: true,
+    voiceprint: false,
+    vp_threshold: 0.52
+  },
+  vpEnrolled: false,
+  vpUpdatedAt: "",
+  vpEnrolling: false
 };
 
 function toast(msg) {
@@ -1057,6 +1096,36 @@ function renderState() {
   $("kpiSSIM").textContent = `${s.ssimHits} / ${s.ssimTotal}`;
   $("kpiIntent").textContent = s.intent || "IDLE";
   $("kpiSteps").textContent = String(s.steps || 0);
+
+  const vpBtn = $("btnHeroVP");
+  if (vpBtn) {
+    if (s.vpEnrolling) {
+      vpBtn.textContent = "声纹录制中 (4s)…";
+    } else if (s.vpEnrolled && s.cfg.voiceprint) {
+      vpBtn.textContent = "声纹锁 · 已启用";
+      vpBtn.style.borderColor = "rgba(16,232,164,0.45)";
+      vpBtn.style.color = "var(--emerald)";
+    } else if (s.vpEnrolled) {
+      vpBtn.textContent = "声纹已录 · 未开启";
+      vpBtn.style.borderColor = "rgba(245,166,35,0.45)";
+      vpBtn.style.color = "var(--amber)";
+    } else {
+      vpBtn.textContent = "未录声纹 · 点击录制";
+      vpBtn.style.borderColor = "rgba(167,139,250,0.4)";
+      vpBtn.style.color = "#d8b4fe";
+    }
+  }
+  const vpStatus = $("vpStatus");
+  if (vpStatus) {
+    vpStatus.textContent = s.vpEnrolling
+      ? "正在录制 4 秒语音…"
+      : (s.vpEnrolled ? `已录入 (${s.vpUpdatedAt || "本地"})` : "尚未录入");
+  }
+  const enrollBtn = $("btnEnrollVP");
+  if (enrollBtn) {
+    enrollBtn.disabled = !!s.vpEnrolling;
+    enrollBtn.textContent = s.vpEnrolling ? "录制中 (请朗读)…" : (s.vpEnrolled ? "重新录制声纹 (4秒)" : "录制我的声纹 (4秒)");
+  }
 }
 
 function hydrateSettings(cfg) {
@@ -1064,6 +1133,10 @@ function hydrateSettings(cfg) {
   $("cfgGateway").value = cfg.gateway_ip || "";
   $("cfgPort").value = cfg.port || 18935;
   $("cfgSession").value = cfg.session || "local";
+  if ($("cfgVPThresh")) {
+    const v = Number(cfg.vp_threshold || 0.52).toFixed(2);
+    $("cfgVPThresh").value = ["0.42", "0.52", "0.62"].includes(v) ? v : "0.52";
+  }
   document.querySelectorAll(".toggle-row").forEach((row) => {
     const k = row.dataset.key;
     row.dataset.on = String(!!cfg[k]);
@@ -1076,6 +1149,9 @@ function collectSettings() {
   cfg.gateway_ip = $("cfgGateway").value.trim();
   cfg.port = parseInt($("cfgPort").value, 10) || 18935;
   cfg.session = $("cfgSession").value.trim() || "local";
+  if ($("cfgVPThresh")) {
+    cfg.vp_threshold = parseFloat($("cfgVPThresh").value) || 0.52;
+  }
   document.querySelectorAll(".toggle-row").forEach((row) => {
     cfg[row.dataset.key] = row.dataset.on === "true";
   });
@@ -1224,11 +1300,34 @@ async function submitCmd() {
 $("btnSend").onclick = submitCmd;
 $("cmdInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitCmd(); });
 document.querySelectorAll(".chip").forEach((c) => {
+  if (!c.dataset.cmd) return;
   c.onclick = async () => {
     const err = await window.goSendCommand(c.dataset.cmd);
     if (err) toast(err);
   };
 });
+
+async function runEnrollVP() {
+  toast("开始录制 4 秒声纹，请自然朗读一句话…");
+  const err = await window.goEnrollVoiceprint();
+  toast(err ? ("声纹录制失败: " + err) : "声纹已保存并自动启用声纹锁");
+}
+if ($("btnEnrollVP")) $("btnEnrollVP").onclick = runEnrollVP;
+if ($("btnHeroVP")) {
+  $("btnHeroVP").onclick = () => {
+    if (!appState.vpEnrolled) {
+      runEnrollVP();
+    } else {
+      document.querySelector('.tab-btn[data-target="settings"]')?.click();
+    }
+  };
+}
+if ($("btnClearVP")) {
+  $("btnClearVP").onclick = async () => {
+    const err = await window.goClearVoiceprint();
+    toast(err ? ("清除失败: " + err) : "已清除本地声纹");
+  };
+}
 
 document.querySelectorAll(".toggle-row").forEach((row) => {
   row.onclick = () => {

@@ -248,11 +248,11 @@ func parseAnnotate(v any) (Action, error) {
 	}
 
 	if s, ok := spec["label"].(string); ok {
-		ann.Label = strings.TrimSpace(s)
+		ann.Label = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
 	} else if s, ok := spec["text"].(string); ok {
-		ann.Label = strings.TrimSpace(s)
+		ann.Label = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
 	}
-	if utf8.RuneCountInString(ann.Label) > 200 || strings.IndexFunc(ann.Label, func(c rune) bool { return c < 32 }) >= 0 {
+	if utf8.RuneCountInString(ann.Label) > 600 || strings.IndexFunc(ann.Label, func(c rune) bool { return c < 32 && c != '\n' }) >= 0 {
 		return Action{}, invalid
 	}
 

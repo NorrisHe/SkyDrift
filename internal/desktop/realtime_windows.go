@@ -262,6 +262,18 @@ func (s *session) handle(e event) error {
 
 func (s *session) listen() {
 	var proc processor
+	if s.mic && s.opt.NeuralDenoise {
+		if dn, err := newGTCRNDenoiser(); err == nil {
+			defer dn.close()
+			proc.neuralNS = dn.processBlock
+		}
+	}
+	var verifier *voiceprintVerifier
+	if s.mic && s.opt.Voiceprint {
+		if v, err := newVoiceprintVerifier(s.opt.VoiceprintThreshold); err == nil {
+			verifier = v
+		}
+	}
 	var d detector
 	quietBlocks := micQuietBlocks
 	if s.audio {
@@ -389,6 +401,11 @@ func (s *session) listen() {
 				}()
 			}
 			if snap := d.speculate(speculateBlocks); snap != nil && s.opt.control != nil {
+				if verifier != nil {
+					if ok, _, _ := verifier.verify(snap); !ok {
+						continue
+					}
+				}
 				cancelSpec()
 				id := version.Load()
 				ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
@@ -429,6 +446,26 @@ func (s *session) listen() {
 			s.emit("input_audio_buffer.discarded", message{})
 			continue
 		}
+		var vpScore float64
+		vpChecked := false
+		if verifier != nil {
+			vpChecked = true
+			ok, score, verr := verifier.verify(pcm)
+			vpScore = math.Round(score*1000) / 1000
+			if verr == nil && !ok {
+				cancelSpec()
+				if s.opt.video != nil {
+					s.opt.video.clearSpeechPin()
+				}
+				s.frozen.Store(false)
+				s.emit("input_audio_buffer.rejected", message{
+					"reason":    "voiceprint",
+					"score":     vpScore,
+					"threshold": verifier.threshold,
+				})
+				continue
+			}
+		}
 		vadTarget := endpointBlocks(quietBlocks, int(hint.Load())) * 10
 		stoppedAt := time.Now()
 		s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32, "vad_ms": vadTarget})
@@ -436,7 +473,7 @@ func (s *session) listen() {
 		sid := speech
 		readySpec := spec
 		spec = nil
-		go func() {
+		go func(vpChecked bool, vpScore float64) {
 			var res voiceResult
 			if readySpec != nil {
 				select {
@@ -461,13 +498,15 @@ func (s *session) listen() {
 					}
 				}
 				intent, _, transcript := parseIntentPayload(rawIntent, false)
-				res = voiceResult{intent, transcript, pcm, err, id, stoppedAt, float64(time.Since(intentStart).Microseconds()) / 1000.0, vadTarget}
+				res = voiceResult{intent, transcript, pcm, err, id, stoppedAt, float64(time.Since(intentStart).Microseconds()) / 1000.0, vadTarget, vpScore, vpChecked}
 			}
 			if res.stoppedAt.IsZero() {
 				res.stoppedAt = stoppedAt
 				res.vadTargetMs = vadTarget
 				res.intentMs = float64(time.Since(stoppedAt).Microseconds()) / 1000.0
 			}
+			res.vpChecked = vpChecked
+			res.vpScore = vpScore
 			if version.Load() != id {
 				return
 			}
@@ -475,7 +514,7 @@ func (s *session) listen() {
 			case s.voices <- res:
 			case <-s.ctx.Done():
 			}
-		}()
+		}(vpChecked, vpScore)
 	}
 }
 
@@ -506,6 +545,8 @@ type voiceResult struct {
 	stoppedAt   time.Time
 	intentMs    float64
 	vadTargetMs int
+	vpScore     float64
+	vpChecked   bool
 }
 
 func (s *session) route(v voiceResult) error {
@@ -520,12 +561,16 @@ func (s *session) route(v voiceResult) error {
 		s.finish("paused", "intent unavailable")
 		return v.err
 	}
-	s.emit("input_audio_buffer.committed", message{
+	committed := message{
 		"intent":     v.intent,
 		"transcript": v.transcript,
 		"intent_ms":  math.Round(v.intentMs*10) / 10,
 		"vad_ms":     v.vadTargetMs,
-	})
+	}
+	if v.vpChecked {
+		committed["vp_score"] = v.vpScore
+	}
+	s.emit("input_audio_buffer.committed", committed)
 	e := event{ID: rand.Text(), Type: "response.create"}
 	switch v.intent {
 	case "BACKCHANNEL", "IGNORE":
@@ -611,7 +656,12 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 		closed <- sc.Err()
 	}()
 	if mic {
-		s.render = make(chan []byte, 24)
+		s.render = make(chan []byte, 400)
+		if o.SystemAEC {
+			go func() {
+				_ = recordSystemLoopback(ctx, s.render)
+			}()
+		}
 		go func() { closed <- record(ctx, s.blocks) }()
 	}
 	if o.Video {

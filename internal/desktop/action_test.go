@@ -67,6 +67,7 @@ func TestAnnotateAndClearActions(t *testing.T) {
 		{`["annotate",{"shape":"arrow","points":[[200,300],[450,220]],"label":"点这里"}]`, "arrow", 2},
 		{`["annotate",{"shape":"path","points":[[100,100],[200,150],[300,120]],"color":"#38bdf8"}]`, "path", 3},
 		{`["annotate",{"points":[500,200],"label":"按 Ctrl+S 保存","bg":"blue"}]`, "text", 1},
+		{`["annotate",{"shape":"text","points":[[500,500]],"label":"第一行\n第二行要点","color":"#38BDF8"}]`, "text", 1},
 		{`{"action":"annotate","shape":"box","points":[[100,100],[300,200]],"clear":true}`, "box", 2},
 		{`["annotate",{"shape":"style","color":"yellow","bg":"#111827"}]`, "style", 0},
 	}
