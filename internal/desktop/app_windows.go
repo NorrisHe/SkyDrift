@@ -676,7 +676,7 @@ func (a *desktopApp) startService(cfg UIConfig) error {
 		Live:     cfg.Live,
 		Video:    cfg.Video,
 		Keyboard: cfg.KeyboardOnly,
-		Steps:    12,
+		Steps:    60,
 		micMuted: &a.muted,
 		onMic: func(rms float64, voiced bool) {
 			a.state.recordMic(rms, voiced)

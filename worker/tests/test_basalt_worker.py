@@ -185,3 +185,54 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await worker.action(a), '["launch","browser"]')
             gen.assert_awaited_once()
             self.assertEqual(gen.await_args.args[1], "打开浏览器")
+
+    def test_adaptive_thinking_router(self):
+        # Normal single-step commands stay on fast non-thinking path.
+        self.assertEqual(
+            worker.choose_thinking("ui", "打开浏览器"), ("fast", False, 160)
+        )
+        self.assertEqual(
+            worker.choose_thinking("ui", "click send"), ("fast", False, 160)
+        )
+        # Strategic/game goals plan on step 1 and step 7, staying fast in between.
+        self.assertEqual(
+            worker.choose_thinking("ui", "玩一下这个游戏"), ("plan", True, 280)
+        )
+        step2 = 'ui\nActions already delivered to Windows:\n["click",500,500]\nInspect.'
+        self.assertEqual(
+            worker.choose_thinking(step2, "玩一下这个游戏"), ("fast", False, 160)
+        )
+        step7 = (
+            "ui\nActions already delivered to Windows:\n"
+            + "\n".join(['["click",500,500]'] * 6)
+            + "\nInspect."
+        )
+        self.assertEqual(
+            worker.choose_thinking(step7, "玩一下这个游戏"), ("plan", True, 280)
+        )
+        # Stalls (wait or duplicate blocked) escalate to bounded recovery thinking.
+        stalled = 'ui\nActions already delivered to Windows:\n["wait",0.5]\nInspect.'
+        self.assertEqual(
+            worker.choose_thinking(stalled, "打开浏览器"), ("recover", True, 240)
+        )
+        blocked = "ui\nThe duplicate action was blocked."
+        self.assertEqual(
+            worker.choose_thinking(blocked, "click next"), ("recover", True, 240)
+        )
+
+    async def test_preencode_skips_gpu_during_active_action(self):
+        v = worker.Video(stream_id="c" * 32, units=["a", "b"], stamp=10)
+        worker.active_actions = 1
+        try:
+            with (
+                patch.object(
+                    worker, "picture", return_value={"image_url": {"url": "img"}}
+                ),
+                patch.object(
+                    worker, "chat", AsyncMock(side_effect=AssertionError("no GPU warm"))
+                ),
+            ):
+                self.assertEqual(await worker.warm(v), {"busy": True})
+        finally:
+            worker.active_actions = 0
+            worker.frames.pop("c" * 32, None)

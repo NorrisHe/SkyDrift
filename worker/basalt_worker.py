@@ -36,9 +36,45 @@ drafts = {}
 steps = {}
 sessions = {}
 transcripts = {}
+anim_misses = {}
+anim_until = {}
+active_actions = 0
 audio_lock = asyncio.Lock()
 warm_lock = asyncio.Lock()
 last_warm = None
+
+STRATEGIC_GOAL = re.compile(
+    r"(?i)\b(?:play|game|strategy|plan|solve|compare|win|beat|optimize)\b"
+    r"|玩|游戏|通关|策略|规划|攻略|选择|对比|决策|分析|解题|闯关"
+)
+
+
+def choose_thinking(instruction, text):
+    """Return (mode, enable_thinking, max_tokens). Zero overhead on normal commands."""
+    if (
+        "The duplicate action was blocked." in instruction
+        or "Interrupted text:" in instruction
+    ):
+        return "recover", True, 240
+    history_lines = []
+    marker = "Actions already delivered to Windows:\n"
+    if marker in instruction:
+        tail = instruction.split(marker, 1)[1]
+        for line in tail.splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                history_lines.append(s)
+            else:
+                break
+    # If the model just stalled with wait, engage bounded reasoning to pick a real move.
+    if history_lines and '"wait"' in history_lines[-1]:
+        return "recover", True, 240
+    if STRATEGIC_GOAL.search(text or ""):
+        n = len(history_lines)
+        # Plan on step 1 and at step 7 checkpoint; keep intermediate reflex steps fast.
+        if n == 0 or n == 6:
+            return "plan", True, 280
+    return "fast", False, 160
 
 
 def endpoint(text):
@@ -373,14 +409,14 @@ async def await_speculative(task, label, **meta):
         return None
 
 
-async def chat(system, content, limit):
+async def chat_with_usage(system, content, limit, *, thinking=False):
     r = await client.post(
         VLM,
         json={
             "model": "qwen4-35b-a3b",
             "temperature": 0,
             "max_tokens": limit,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "chat_template_kwargs": {"enable_thinking": thinking},
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
@@ -388,7 +424,15 @@ async def chat(system, content, limit):
         },
     )
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"].strip()
+    body = r.json()
+    text = (body["choices"][0]["message"].get("content") or "").strip()
+    details = (body.get("usage") or {}).get("completion_tokens_details") or {}
+    return text, int(details.get("reasoning_tokens") or 0)
+
+
+async def chat(system, content, limit, *, thinking=False):
+    text, _ = await chat_with_usage(system, content, limit, thinking=thinking)
+    return text
 
 
 @app.post("/intent")
@@ -472,9 +516,11 @@ async def warm(a: Video):
     image = await asyncio.to_thread(picture, a)
     key = image_digest(image)
     put_bounded(frames, a.stream_id, (a.stamp, key, image), 4)
-    if warm_lock.locked():
+    if active_actions > 0 or warm_lock.locked():
         return {"busy": True}
     async with warm_lock:
+        if active_actions > 0:
+            return {"busy": True}
         warmed = False
         if last_warm != key:
             await chat(SYSTEM, [image, {"type": "text", "text": "Observe."}], 1)
@@ -524,7 +570,13 @@ async def pipeline(a, text, image):
     source = a.raw() if a.pcm else a.goal.encode()
     signature = (sha256(source).digest(), text, a.instruction, digest)
     if a.ahead:
-        if not a.step_id or a.pin_ns or key in steps or len(steps) >= 4:
+        if (
+            not a.step_id
+            or a.pin_ns
+            or key in steps
+            or len(steps) >= 4
+            or anim_until.get(a.stream_id, 0) > time.monotonic()
+        ):
             return "SKIP"
         task = asyncio.create_task(generate(a.instruction, text, image))
         task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
@@ -535,64 +587,85 @@ async def pipeline(a, text, image):
     if candidate:
         expected, task, stamp = candidate
         if signature == expected and a.stamp > stamp and not task.cancelled():
+            anim_misses.pop(a.stream_id, None)
+            anim_until.pop(a.stream_id, None)
             result = await await_speculative(task, "pipeline")
             if result is not None:
                 return result
         else:
             task.cancel()
+            if digest != expected[3]:
+                misses = anim_misses.get(a.stream_id, 0) + 1
+                anim_misses[a.stream_id] = misses
+                if misses >= 2:
+                    anim_until[a.stream_id] = time.monotonic() + 10.0
+                    log.info("pipeline backoff animated stream=%s", a.stream_id[:8])
     log.info("pipeline miss")
     return await generate(a.instruction, text, image)
 
 
 async def action(a):
+    global active_actions
     t0 = time.monotonic()
     source = "goal" if a.goal.strip() else "audio"
-    if a.goal.strip():
-        text = a.goal.strip()
-        image = await asyncio.to_thread(picture, a)
-    else:
-        text, image = await asyncio.gather(transcript(a), asyncio.to_thread(picture, a))
-    if not text:
-        raise HTTPException(422, "no speech")
-    if isinstance(a, VideoTurn) and (a.ahead or a.step_id):
-        result = await pipeline(a, text, image)
+    is_live_action = not (isinstance(a, VideoTurn) and a.ahead)
+    if is_live_action:
+        active_actions += 1
+    try:
+        if a.goal.strip():
+            text = a.goal.strip()
+            image = await asyncio.to_thread(picture, a)
+        else:
+            text, image = await asyncio.gather(
+                transcript(a), asyncio.to_thread(picture, a)
+            )
+        if not text:
+            raise HTTPException(422, "no speech")
+        if isinstance(a, VideoTurn) and (a.ahead or a.step_id):
+            result = await pipeline(a, text, image)
+            log.info(
+                "action source=%s ahead=%s ms=%.0f text=%r result=%s",
+                source,
+                a.ahead,
+                (time.monotonic() - t0) * 1000,
+                text,
+                result,
+            )
+            return result
+        if isinstance(a, Video) and a.pcm and a.pin_ns > 0 and a.pin_ns == a.stamp:
+            draft = drafts.pop(sha256(a.raw()).digest(), None)
+            if draft:
+                key, task, draft_src = draft
+                digest = image_digest(image)
+                if (
+                    key
+                    == (a.stream_id, a.stamp, digest, a.instruction, draft_text(text))
+                    and not task.cancelled()
+                ):
+                    result = await await_speculative(
+                        task, "listen-ahead", source=draft_src
+                    )
+                    if result is not None:
+                        log.info(
+                            "action source=%s hit=listen-ahead ms=%.0f text=%r result=%s",
+                            source,
+                            (time.monotonic() - t0) * 1000,
+                            text,
+                            result,
+                        )
+                        return result
+        result = await generate(a.instruction, text, image)
         log.info(
-            "action source=%s ahead=%s ms=%.0f text=%r result=%s",
+            "action source=%s ms=%.0f text=%r result=%s",
             source,
-            a.ahead,
             (time.monotonic() - t0) * 1000,
             text,
             result,
         )
         return result
-    if isinstance(a, Video) and a.pcm and a.pin_ns > 0 and a.pin_ns == a.stamp:
-        draft = drafts.pop(sha256(a.raw()).digest(), None)
-        if draft:
-            key, task, draft_src = draft
-            digest = image_digest(image)
-            if (
-                key == (a.stream_id, a.stamp, digest, a.instruction, draft_text(text))
-                and not task.cancelled()
-            ):
-                result = await await_speculative(task, "listen-ahead", source=draft_src)
-                if result is not None:
-                    log.info(
-                        "action source=%s hit=listen-ahead ms=%.0f text=%r result=%s",
-                        source,
-                        (time.monotonic() - t0) * 1000,
-                        text,
-                        result,
-                    )
-                    return result
-    result = await generate(a.instruction, text, image)
-    log.info(
-        "action source=%s ms=%.0f text=%r result=%s",
-        source,
-        (time.monotonic() - t0) * 1000,
-        text,
-        result,
-    )
-    return result
+    finally:
+        if is_live_action:
+            active_actions = max(0, active_actions - 1)
 
 
 def spoken_terms(text):
@@ -618,6 +691,7 @@ def spoken_terms(text):
 
 
 async def generate(instruction, text, image):
+    mode, thinking, limit = choose_thinking(instruction, text)
     suffix = (
         compact(instruction)
         + "\nTranscribed user request: "
@@ -626,9 +700,19 @@ async def generate(instruction, text, image):
     if "Focused control:" in instruction and "Actions already delivered" in instruction:
         suffix += '\nDo not click a field that already has focus. To replace the entire value of a focused text field, first use ["key","ctrl+a"], then on the next step type the new value. If the value is already correct move on.'
     for attempt in range(2):
+        use_think = thinking if attempt == 0 else False
+        tok_limit = limit if attempt == 0 else 160
+        prompt_text = suffix
+        if use_think:
+            prompt_text += "\nThink very briefly (under 60 words), then output one JSON action array."
         if attempt:
-            suffix += "\nReturn one JSON array. Click takes two numbers. Type takes only one string, no target. No markdown."
-        raw = await chat(SYSTEM, [image, {"type": "text", "text": suffix}], 160)
+            prompt_text += "\nReturn one JSON array. Click takes two numbers. Type takes only one string, no target. No markdown."
+        raw, think_toks = await chat_with_usage(
+            SYSTEM,
+            [image, {"type": "text", "text": prompt_text}],
+            tok_limit,
+            thinking=use_think,
+        )
         try:
             result = json.loads(raw)
         except ValueError:
@@ -639,5 +723,13 @@ async def generate(instruction, text, image):
             and isinstance(result[0], str)
             and ARITY.get(result[0]) == len(result) - 1
         ):
+            if use_think or attempt:
+                log.info(
+                    "generate mode=%s think=%s think_toks=%d attempt=%d",
+                    mode,
+                    use_think,
+                    think_toks,
+                    attempt,
+                )
             return raw
     raise HTTPException(502, "invalid action JSON")

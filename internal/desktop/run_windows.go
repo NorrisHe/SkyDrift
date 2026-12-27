@@ -30,13 +30,26 @@ func repeated(a Action, history []string) bool {
 	if len(history) == 0 || a.Tool != "type" && a.Tool != "click" {
 		return false
 	}
-	last, err := parse(history[len(history)-1])
-	return err == nil && last.Tool == a.Tool && last.Text == a.Text && slices.Equal(last.Points, a.Points)
+	limit := 1
+	if a.Tool == "click" {
+		// Games and steppers legitimately click the same button up to 3 times in a row.
+		limit = 3
+	}
+	if len(history) < limit {
+		return false
+	}
+	for i := len(history) - limit; i < len(history); i++ {
+		prev, err := parse(history[i])
+		if err != nil || prev.Tool != a.Tool || prev.Text != a.Text || !slices.Equal(prev.Points, a.Points) {
+			return false
+		}
+	}
+	return true
 }
 
 func (o Options) Run(parent context.Context) (status string, err error) {
-	if o.Steps < 1 || o.Steps > 50 || o.Delay < 0 || o.Delay > 30 {
-		return "", errors.New("expected 1-50 steps and 0-30 seconds delay")
+	if o.Steps < 1 || o.Steps > 200 || o.Delay < 0 || o.Delay > 30 {
+		return "", errors.New("expected 1-200 steps and 0-30 seconds delay")
 	}
 	if (o.Session != "" || o.Resume || o.Start != "") && !o.Live {
 		return "", errors.New("sessions and app launch require --live")
@@ -205,8 +218,8 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		if !lastActionAt.IsZero() {
 			elapsed = time.Since(lastActionAt)
 		}
-		if stepID != "" && elapsed < 350*time.Millisecond {
-			elapsed = 250 * time.Millisecond
+		if stepID != "" && elapsed < 200*time.Millisecond {
+			elapsed = 120 * time.Millisecond
 		}
 		captureStart := time.Now()
 		instruction := nextInstruction(u, g, state, recheck, elapsed)
@@ -380,15 +393,15 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		state.History = append(state.History, raw)
 		state.History = state.History[max(0, len(state.History)-8):]
 		if action.Tool != "remember" {
-			deadline := lastActionAt.Add(250 * time.Millisecond)
+			deadline := lastActionAt.Add(120 * time.Millisecond)
 			if o.Video && o.control != nil && i+1 < o.Steps && action.Tool != "launch" {
 				after = o.video.now()
-				o.video.directUntil.Store(after + int64(290*time.Millisecond))
+				o.video.directUntil.Store(after + int64(160*time.Millisecond))
 				select {
 				case o.video.burst <- struct{}{}:
 				default:
 				}
-				if err = waitUntil(ctx, lastActionAt.Add(80*time.Millisecond)); err != nil {
+				if err = waitUntil(ctx, lastActionAt.Add(50*time.Millisecond)); err != nil {
 					return "", err
 				}
 				early := g
@@ -401,7 +414,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 						foreground() == early.win && cursor() == early.point && bounds() == early.screen
 				}
 				if stable() {
-					instruction := nextInstruction(u, early, state, false, 250*time.Millisecond)
+					instruction := nextInstruction(u, early, state, false, 120*time.Millisecond)
 					if stable() {
 						stepID = rand.Text()
 						candidate := Turn{StepID: stepID, Ahead: true, Stream: o.video.id, After: after, Goal: state.Goal, Instruction: instruction, PCM: state.PCM}
@@ -482,10 +495,7 @@ func nextInstruction(u *ui, g guard, state checkpoint, recheck bool, elapsed tim
 	if len(state.History) > 0 {
 		recent := []rune(strings.Join(state.History, "\n"))
 		instruction += "\nActions already delivered to Windows:\n" + string(recent[max(0, len(recent)-3000):])
-		if elapsed > 0 {
-			instruction += fmt.Sprintf("\nElapsed since last action: %d ms. If the screen has not finished updating yet, use [\"wait\",0.5] instead of repeating the action.", elapsed.Milliseconds())
-		}
-		instruction += "\nInspect the current image. Do not repeat successful actions. If the requested text is already present and no more steps are required, return [\"done\"]."
+		instruction += "\nAct directly on the current image. Never output [\"wait\",...] unless a loading screen blocks all interaction. If the goal is fully complete, return [\"done\"]."
 	}
 	if len(state.Facts) != 0 {
 		instruction += fmt.Sprintf("\nVisual facts: %q", state.Facts)

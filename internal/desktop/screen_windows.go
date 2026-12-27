@@ -227,7 +227,7 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 			fmt.Fprintf(&text, "Focused control: %q\n", name)
 		}
 	}
-	deadline := time.Now().Add(150 * time.Millisecond)
+	deadline := time.Now().Add(60 * time.Millisecond)
 	var walk func(*w.IUIAutomationElement, int)
 	walk = func(el *w.IUIAutomationElement, depth int) {
 		if depth > 10 {
@@ -236,7 +236,7 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 		var child *w.IUIAutomationElement
 		u.walker.GetFirstChildElement(el, &child)
 		for child != nil {
-			if time.Now().After(deadline) || text.Len() > 2400 {
+			if time.Now().After(deadline) || text.Len() > 1400 {
 				child.Release()
 				return
 			}
