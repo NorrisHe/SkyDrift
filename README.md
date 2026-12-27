@@ -1,161 +1,111 @@
 # SkyDrift
 
-SkyDrift controls a Windows desktop from speech or text. The Windows client
-and gateway are Go binaries. Python runs the inference worker and optional test harness.
+Low-latency voice and vision agent for Windows desktops.
 
-- The client captures the desktop, reads Windows UI Automation controls,
-  checks proposed actions and sends keyboard or mouse input.
-- KCP exchanges WebRTC connection information. Ordered Pion WebRTC data
-  channels carry audio, screenshots, continuous H.264 video and replies.
-- The gateway checks video freshness and calls the local streaming ASR and Basalt worker.
-  Only the client can commit desktop actions.
+## Architecture
 
-## Build
+| Path | Runs on | Role |
+|---|---|---|
+| `cmd/skydrift`, `internal/desktop` | Windows | Native GUI + floating HUD, 3A mic DSP, H.264 screen stream + SSIM reuse, UI Automation tree, safety guards, and input execution. |
+| `cmd/gateway`, `internal/rtc` | Linux GPU | KCP signaling + ordered Pion WebRTC data channels, H.264 frame buffering, and LRU peer tracking. |
+| `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, and speculative prefill. |
+| `tests/e2e/` | Windows | Optional Playwright long-task benchmark runner. |
 
-Use Go 1.26.2 or later. Build the Windows x64 client in PowerShell.
+## Quick Start
 
-~~~powershell
+Requires Go 1.26.2+, Python 3.11+, a Linux GPU host, and a Windows x64 desktop reachable over a trusted private network (for example Tailscale UDP).
+
+### 1. Linux GPU host
+
+Install worker dependencies and build the gateway (or cross-compile with `GOOS=linux GOARCH=arm64` / `amd64`):
+
+```bash
+pip install numpy pillow fastapi 'pydantic>=2' uvicorn av httpx 'websockets>=14'
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gateway ./cmd/gateway
+```
+
+Start the four services (keep the three model endpoints on `127.0.0.1`):
+
+```bash
+# 1) Streaming ASR (:18931) via realtime-enabled SGLang-Omni
+OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash worker/run-asr.sh
+
+# 2) Vision LLM (:18932) via Basalt (stock binary works; see MoE patch below for lower latency on GB10)
+basalt serve --model /path/to/Qwen4-35B-A3B-NVFP4.basalt \
+  --alias qwen4-35b-a3b --host 127.0.0.1 --port 18932 \
+  --kv nvfp4 --ple-io ram --max-context 16384 --max-running 2 --vision dynamic
+
+# 3) Python inference worker (:18934)
+python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 18934
+
+# 4) WebRTC gateway (:18935)
+./bin/gateway --ip "$GATEWAY_IP" --peer "$DESKTOP_IP"
+```
+
+#### Optional: GB10 Basalt MoE routing patch
+
+Stock Basalt works out of the box, but its default MoE thresholds (`FP4_MIN_TOKENS=1024`, `g_stream_all_min=2048`) fall back to CPU routing on typical SkyDrift prefill lengths. From a built Basalt CUDA 13 Release checkout at revision `03718b9a0848be2d71a2899b89dfb80c096b8758`, run:
+
+```bash
+python3 /path/to/SkyDrift/worker/patch_basalt_moe.py
+```
+
+This lowers both thresholds to `256` and links an isolated `bin/basalt-skydrift` binary without touching the stock `bin/basalt` or source tree. Launch `bin/basalt-skydrift` with the exact same `serve` arguments.
+
+### 2. Windows desktop client
+
+Build the standalone GUI executable (`CGO_ENABLED=0`; uses native Windows WebView2, UI Automation, WinMM, SAPI, and Media Foundation):
+
+```powershell
 $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o bin/skydrift.exe ./cmd/skydrift
-~~~
+```
 
-Distribute `skydrift.exe` on its own. It uses Windows UI Automation,
-SAPI and WinMM. Video also requires Windows Media Foundation.
+Double-click `bin\skydrift.exe` (or run `.\bin\skydrift.exe --ui`) to open the console, configure `DESKTOP_IP` and `GATEWAY_IP`, and connect. Minimize to the tray to use the topmost capture-excluded floating HUD. Press `Esc` or move the pointer to interrupt execution immediately.
 
-Build the gateway on the Linux GPU host or cross-compile it for the target
-architecture with `GOOS=linux` and `GOARCH=amd64` or `GOARCH=arm64`.
+## CLI & Sessions
 
-~~~bash
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gateway ./cmd/gateway
-~~~
+Preview a single proposed action without sending input, or run live tasks directly from PowerShell:
 
-## Inference host
+```powershell
+$net = @('--ip', $env:DESKTOP_IP, '--peer', $env:GATEWAY_IP)
+.\bin\skydrift.exe @net --goal "Open Notepad"
+.\bin\skydrift.exe @net --live --delay 4 --goal "Type Hello"
+.\bin\skydrift.exe @net --session work --live --video --microphone
+```
 
-Use Qwen3-ASR-1.7B in a realtime-enabled SGLang-Omni installation and
-a vision-capable Basalt Qwen4-35B-A3B pack. Start these processes in separate
-terminals. Keep all model endpoints on loopback.
+- **Session checkpoints**: Stored in `%LOCALAPPDATA%\SkyDrift\sessions\desktop-<name>.json`. Manage with `--status`, `--pause`, `--resume --live`, `--cancel`, `--forget`, `--remember "key=val"`, and `--forget-key key`.
+- **Realtime JSONL mode**: Pass `--realtime` (implied by `--microphone` or `--audio-input`) to exchange JSONL events over stdin/stdout (`response.create`, `response.get`, `response.pause`, `response.resume`, `response.cancel`, `response.replace`, `input_audio_buffer.append`). Closing stdin stops the session.
+- **Safety & audio**: Only the client executes desktop input. Resume checks foreground window handle and process. `--speak` enables Windows SAPI replies with client-side 3A DSP (AEC/NS/AGC); headphones are still recommended for voice barge-in.
 
-~~~bash
-OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash worker/run-asr.sh
-basalt serve --model /path/to/Qwen4-35B-A3B-NVFP4.basalt --alias qwen4-35b-a3b --host 127.0.0.1 --port 18932 --kv nvfp4 --ple-io ram --max-context 16384 --max-running 2 --vision dynamic
-python -m pip install numpy pillow fastapi 'pydantic>=2' uvicorn av httpx 'websockets>=14'
-python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 18934
-~~~
+## Verification
 
-Use Python 3.11+ and one worker process. Realtime mode sends PCM16LE chunks
-during speech. The complete PCM is authoritative at commit. A missing stream
-falls back to whole-utterance recognition. Only final transcripts are classified.
-The worker caches up to 32 transcripts by audio digest for reuse within five
-minutes. Video prewarming puts the image before the task text. After a successful
-client SSIM check, the gateway can reuse one pinned frame group per stream.
-With realtime video, the client takes a read-only UI snapshot at speech onset.
-Partial ASR segments can start one candidate action at a time. After 80 ms of
-quiet the client starts classification. Resumed speech invalidates the request.
-Microphone turns default to 400 ms. A confirmed short control can end at
-180 ms and a short navigation command at 260 ms. An unfinished clause can
-extend the wait to 650 ms. These are heuristic thresholds. A late classifier
-cannot shorten time already spent waiting. Continuous PCM input retains
-its one-second boundary for pauses between synthesized sentences.
+### Go unit & integration tests (Windows, no GPU or desktop input required)
 
-Drafts expire after eight seconds and are consumed once. Reuse requires the
-same PCM digest, stream, pinned timestamp, encoded image digest, live instruction
-and matching final transcript. Only a closed set of navigation commands
-ignores case and terminal punctuation. Spelled names and email cues trigger
-an independent final ASR pass over the original PCM. This adds latency.
-A miss falls back to foreground generation. The
-client still validates actions before execution.
-
-Rebuild both Go binaries together.
-
-Start the gateway. Set the variables to the two trusted peers' Tailscale IPv4 addresses.
-
-~~~bash
-./bin/gateway --ip "$GATEWAY_IP" --peer "$DESKTOP_IP"
-~~~
-
-Both binaries default to loopback. Remote use requires direct UDP connectivity
-between the peers, including KCP signaling on port 18935 and dynamic WebRTC
-ports. Use a trusted private network with access restricted to these peers.
-The signaling channel relies on the underlying network for authentication.
-
-### Post-action video pipeline
-
-The Windows video client briefly increases capture frequency after an input.
-During the 250 ms settling interval it can ask the Basalt worker to start the
-next prediction. Only a confirming request can receive an action. It requires
-a newer frame with matching image digest, instruction, audio and transcript
-on the same stream and step to reuse work. Otherwise inference runs again.
-The gateway keeps the latest utterance per active video stream so subsequent
-steps can send its SHA-256 digest over WebRTC. On a miss the client resends
-the audio. Deploy the gateway and worker together before updating clients.
-
-See [long-task replay](tests/e2e/README.md) for the sequential control.
-
-For an optional GB10 build, see [MoE routing](worker/moe/README.md).
-
-## Windows client
-
-Set the corresponding PowerShell environment variables. Close sensitive
-windows before starting. Preview sends audio, a screenshot and UI metadata
-to the model and prints its first proposed action without sending input.
-
-~~~powershell
-$network = @('--ip', $env:DESKTOP_IP, '--peer', $env:GATEWAY_IP)
-.\bin\skydrift.exe @network --goal "Open Notepad"
-~~~
-
-To enable input, open a blank document and focus it during the countdown.
-
-~~~powershell
-.\bin\skydrift.exe @network --live --delay 5 --goal "Type Hello in this document"
-~~~
-
-For a continuous voice session, use an isolated desktop and headphones.
-
-~~~powershell
-.\bin\skydrift.exe @network --session work --live --video --microphone --speak
-~~~
-
-Or double-click `skydrift.exe` (or run with `--ui`) to open the High-DPI native
-Windows control center, system tray icon, and topmost capture-excluded floating HUD:
-
-~~~powershell
-.\bin\skydrift.exe
-~~~
-
-Press Esc or move the pointer to interrupt input. Verify the outcome in the
-application. Stopping the client leaves previous actions in place. Nearby
-speech can trigger actions. Video shares the entire display until you close
-the session. Read [Desktop sessions](docs/SESSIONS.md) for storage, resume
-and JSONL controls.
-
-## Windows tests
-
-Compile each package to a stable path before running it. Tests use local
-network sockets, synthetic frames and audio, and an in-memory speech stream.
-Normal tests require no GPU, microphone or desktop input.
-
-~~~powershell
+```powershell
 $packages = go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...
-if ($LASTEXITCODE) { throw 'go list failed' }
 foreach ($package in $packages) {
     $exe = Join-Path $PWD ("bin/tests/" + $package + ".test.exe")
     go test -c -o $exe $package
-    if ($LASTEXITCODE) { throw "Build failed: $package" }
     & $exe '-test.count=1' '-test.timeout=2m'
-    if ($LASTEXITCODE) { throw "Test failed: $package" }
 }
-~~~
+```
 
-## Worker tests
+### Worker offline tests
 
-With the worker dependencies installed, run the offline tests from the repository root.
-
-~~~bash
+```bash
 python -m unittest discover -s worker/tests -t worker
-~~~
+```
+
+### Optional Playwright long-task replay
+
+Requires `DESKTOP_IP`, `GATEWAY_IP`, `SGLIVE_PAGES`, and 16 kHz mono PCM16LE fixtures in `SKY_PCM`:
+
+```powershell
+go build -o bin/ahead_bridge.exe ./tests/e2e
+uv run --with playwright --with numpy --with pillow --with av --with httpx python tests/e2e/run.py bin/results.json
+```
 
 ## License
 
-SkyDrift is licensed under [Apache-2.0](LICENSE). External inference engines,
-model weights and test fixtures are distributed separately under their own licenses.
+SkyDrift is licensed under [Apache-2.0](LICENSE). External inference engines and model weights are distributed under their own licenses.
