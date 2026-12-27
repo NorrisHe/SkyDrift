@@ -29,7 +29,7 @@ Use the foreground document unless explicitly asked to open another. Choose ONE 
 ["launch","notepad"|"paint"|"word"|"excel"|"powerpoint"|"calculator"|"edge"] opens a new window
 ["remember","fact"], ["wait",seconds], ["done"]
 Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["done"] without acting. Verify the requested outcome before ["done"].
-Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x,y],[x,y]]], ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
+Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x1,y1],[x2,y2],...]] (smooth polyline up to 100 pts), ["draw",[[[x1,y1],[x2,y2],...],...]] (batch up to 24 smooth brush strokes in a drawing app), ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 """
 
 PROMPT_FOOTER = (
@@ -128,6 +128,42 @@ async def control_snapshot(page, max_items: int = 45) -> str:
     return "Controls:\n" + "\n".join(f"- {line}" for line in items) + "\n"
 
 
+def smooth_stroke(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    n = len(pts)
+    if n < 3:
+        return pts
+    dx, dy = pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]
+    closed = dx * dx + dy * dy <= 25.0
+
+    def at(i: int) -> tuple[float, float]:
+        if closed:
+            m = n - 1
+            return pts[((i % m) + m) % m] if m > 0 else pts[0]
+        return pts[max(0, min(n - 1, i))]
+
+    out = [pts[0]]
+    subs = 4
+    for i in range(n - 1):
+        p0, p1, p2, p3 = at(i - 1), at(i), at(i + 1), at(i + 2)
+        for s in range(1, subs + 1):
+            t = s / subs
+            t2, t3 = t * t, t * t * t
+            x = 0.5 * (
+                2 * p1[0]
+                + (-p0[0] + p2[0]) * t
+                + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
+                + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3
+            )
+            y = 0.5 * (
+                2 * p1[1]
+                + (-p0[1] + p2[1]) * t
+                + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
+                + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3
+            )
+            out.append((x, y))
+    return out
+
+
 async def execute_action(page, act: list) -> None:
     tool = str(act[0]).lower()
     if tool == "click":
@@ -147,8 +183,47 @@ async def execute_action(page, act: list) -> None:
     elif tool == "type":
         await page.keyboard.type(str(act[1]))
     elif tool == "launch":
-        if str(act[1]).lower() == "notepad":
+        app_name = str(act[1]).lower()
+        if app_name == "notepad":
             await page.evaluate("window.launchNotepad && window.launchNotepad()")
+        elif app_name == "paint":
+            await page.evaluate("window.launchPaint && window.launchPaint()")
+    elif tool == "drag":
+        pts = act[1]
+        if isinstance(pts, list) and len(pts) >= 2:
+            x0, y0 = (
+                float(pts[0][0]) * VIEWPORT_W / 1000.0,
+                float(pts[0][1]) * VIEWPORT_H / 1000.0,
+            )
+            await page.mouse.move(x0, y0)
+            await page.mouse.down()
+            for pt in pts[1:]:
+                await page.mouse.move(
+                    float(pt[0]) * VIEWPORT_W / 1000.0,
+                    float(pt[1]) * VIEWPORT_H / 1000.0,
+                    steps=4,
+                )
+            await page.mouse.up()
+    elif tool == "draw":
+        strokes = act[1]
+        if isinstance(strokes, list):
+            for st in strokes:
+                if not isinstance(st, list) or len(st) < 2:
+                    continue
+                px_pts = smooth_stroke(
+                    [
+                        (
+                            float(pt[0]) * VIEWPORT_W / 1000.0,
+                            float(pt[1]) * VIEWPORT_H / 1000.0,
+                        )
+                        for pt in st
+                    ]
+                )
+                await page.mouse.move(px_pts[0][0], px_pts[0][1])
+                await page.mouse.down()
+                for x, y in px_pts[1:]:
+                    await page.mouse.move(x, y, steps=1)
+                await page.mouse.up()
     elif tool == "key":
         k = str(act[1]).lower()
         key_map = {
@@ -273,6 +348,7 @@ async def run(b, browser, root, name):
             "wiki": "wiki/index.html",
             "mine": "minesweeper.html",
             "essay": "notepad.html",
+            "paint": "paint.html",
         }[name]
     )
     if name == "mine":
@@ -381,6 +457,13 @@ async def run(b, browser, root, name):
         raw = ""
         end = clock()
         turns.append({"name": "essay_write", "goal": goal_text})
+    elif name == "paint":
+        goal_text = "打开画图，画一朵花，花瓣要红色的，叶子要绿色的"
+        frame, _ = await pair()
+        await rpc("preencode", **frame)
+        raw = ""
+        end = clock()
+        turns.append({"name": "paint_flower", "goal": goal_text})
     else:
         raw, frame, end = await speak(
             {"mail": "mail_1", "wiki": "wiki_1", "mine": "minesweeper"}[name]
@@ -464,7 +547,13 @@ async def run(b, browser, root, name):
         )
         print(name, log[-1], flush=True)
         if not blocked:
-            hist.append(json.dumps(act, ensure_ascii=False))
+            hist_entry = json.dumps(act, ensure_ascii=False)
+            if act[0] == "draw" and isinstance(act[1], list) and act[1]:
+                xs = [pt[0] for st in act[1] for pt in st]
+                ys = [pt[1] for st in act[1] for pt in st]
+                if xs and ys:
+                    hist_entry = f'["draw","{len(act[1])} strokes ({len(xs)} pts) bbox=({min(xs)},{min(ys)})-({max(xs)},{max(ys)})"]'
+            hist.append(hist_entry)
         frame = None
         if name == "essay" and not switched and act[0] == "done":
             stage1_dom = await p.evaluate("() => window.__notepadState()")
@@ -519,6 +608,19 @@ async def run(b, browser, root, name):
             and dom["new_name_count"] >= 2
             and final_dom["saved"]
         )
+    elif name == "paint":
+        dom = await p.evaluate("() => window.__paintState()")
+        if os.environ.get("SKY_PAINT_OUT"):
+            await p.screenshot(path=os.environ["SKY_PAINT_OUT"])
+        ok = (
+            dom["launched"]
+            and dom["strokesByColor"].get("#ED1C24", 0) >= 2
+            and dom["strokesByColor"].get("#22B14C", 0) >= 1
+            and dom["redPixels"] >= 800
+            and dom["greenPixels"] >= 400
+            and max(dom["redSpanX"], dom["redSpanY"]) >= 80
+            and dom["greenCenterY"] > dom["redCenterY"]
+        )
     else:
         dom = await p.evaluate(
             '() => ({status:document.getElementById("status").textContent,outcome})'
@@ -539,11 +641,12 @@ async def run(b, browser, root, name):
 
 
 async def main():
-    tasks = sys.argv[2:] or ["mail", "wiki", "mine", "essay"]
+    tasks = sys.argv[2:] or ["mail", "wiki", "mine", "essay", "paint"]
+    local_tasks = {"essay", "paint"}
     local_server = LocalTestServer(Path(__file__).resolve().parent)
     sglive_server = (
         LocalTestServer(Path(os.environ["SGLIVE_PAGES"]))
-        if any(t != "essay" for t in tasks)
+        if any(t not in local_tasks for t in tasks)
         else None
     )
     async with async_playwright() as pw:
@@ -552,7 +655,9 @@ async def main():
         for name in tasks:
             try:
                 base = (
-                    local_server.base_url if name == "essay" else sglive_server.base_url
+                    local_server.base_url
+                    if name in local_tasks
+                    else sglive_server.base_url
                 )
                 async with Bridge() as b:
                     results.append(await run(b, browser, base, name))

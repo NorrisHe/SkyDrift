@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desktop</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body { width: 1280px; height: 800px; overflow: hidden; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; background: linear-gradient(135deg, #10203a 0%, #1d3b66 100%); color: #111827; }
+  #desktop { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 16px; color: #e5e7eb; }
+  #openBtn { padding: 14px 28px; font-size: 18px; border-radius: 10px; border: 1px solid #60a5fa; background: #1e3a8a; color: #fff; cursor: pointer; }
+  #paintApp { display: none; width: 1140px; height: 730px; margin: 32px auto 0; background: #f3f3f3; border-radius: 12px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); overflow: hidden; flex-direction: column; }
+  #paintApp.open { display: flex; }
+  .titlebar { height: 38px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; font-size: 14px; font-weight: 600; color: #1e293b; }
+  .ribbon { height: 88px; background: #ffffff; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; gap: 22px; padding: 0 22px; }
+  .tool-group { display: flex; align-items: center; gap: 10px; padding-right: 18px; border-right: 1px solid #e2e8f0; }
+  .tool-badge { padding: 8px 14px; border-radius: 8px; border: 2px solid #2563eb; background: #eff6ff; color: #1d4ed8; font-size: 13px; font-weight: 600; }
+  .current-box { display: flex; align-items: center; gap: 10px; padding-right: 18px; border-right: 1px solid #e2e8f0; }
+  #currentSwatch { width: 42px; height: 42px; border-radius: 50%; border: 3px solid #cbd5e1; background: #000000; box-shadow: inset 0 0 0 2px #ffffff; }
+  #currentLabel { font-size: 13px; font-weight: 600; color: #334155; min-width: 72px; }
+  .palette { display: flex; align-items: center; gap: 12px; }
+  .swatch { width: 34px; height: 34px; border-radius: 50%; border: 2px solid #cbd5e1; cursor: pointer; transition: transform .12s; }
+  .swatch:hover { transform: scale(1.08); }
+  .swatch.active { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,0.28); }
+  .stage { flex: 1; display: flex; align-items: center; justify-content: center; background: #eef1f5; padding: 14px; }
+  #canvas { background: #ffffff; border: 1px solid #cbd5e1; box-shadow: 0 4px 18px rgba(15,23,42,0.08); cursor: crosshair; display: block; }
+  .statusbar { height: 30px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; font-size: 12px; color: #475569; }
+</style>
+</head>
+<body>
+  <div id="desktop">
+    <h2>Windows Desktop</h2>
+    <button id="openBtn" aria-label="打开画图">画图 (Paint)</button>
+  </div>
+
+  <div id="paintApp" role="application" aria-label="Paint">
+    <div class="titlebar">
+      <span>无标题 - 画图 (Paint)</span>
+      <span id="status" role="status">当前工具: 画笔 | 当前颜色: 黑色 (Black) | 笔画数: 0</span>
+    </div>
+    <div class="ribbon">
+      <div class="tool-group">
+        <span class="tool-badge">画笔 (Brush)</span>
+      </div>
+      <div class="current-box">
+        <div id="currentSwatch"></div>
+        <span id="currentLabel">黑色 Black</span>
+      </div>
+      <div class="palette" role="group" aria-label="颜色">
+        <button class="swatch active" data-color="#000000" data-name="黑色 Black" aria-label="黑色 Black" style="background:#000000"></button>
+        <button class="swatch" data-color="#ED1C24" data-name="红色 Red" aria-label="红色 Red" style="background:#ED1C24"></button>
+        <button class="swatch" data-color="#FF7F27" data-name="橙色 Orange" aria-label="橙色 Orange" style="background:#FF7F27"></button>
+        <button class="swatch" data-color="#FFF200" data-name="黄色 Yellow" aria-label="黄色 Yellow" style="background:#FFF200"></button>
+        <button class="swatch" data-color="#22B14C" data-name="绿色 Green" aria-label="绿色 Green" style="background:#22B14C"></button>
+        <button class="swatch" data-color="#00A2E8" data-name="蓝色 Blue" aria-label="蓝色 Blue" style="background:#00A2E8"></button>
+        <button class="swatch" data-color="#A349A4" data-name="紫色 Purple" aria-label="紫色 Purple" style="background:#A349A4"></button>
+        <button class="swatch" data-color="#FF69B4" data-name="粉色 Pink" aria-label="粉色 Pink" style="background:#FF69B4"></button>
+      </div>
+    </div>
+    <div class="stage">
+      <canvas id="canvas" width="940" height="540"></canvas>
+    </div>
+    <div class="statusbar">
+      <span>940 × 540 像素</span>
+      <span>100%</span>
+    </div>
+  </div>
+
+<script>
+const desktop = document.getElementById('desktop');
+const paintApp = document.getElementById('paintApp');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+const currentSwatch = document.getElementById('currentSwatch');
+const currentLabel = document.getElementById('currentLabel');
+const statusEl = document.getElementById('status');
+
+ctx.fillStyle = '#ffffff';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+let launched = false;
+let activeColor = '#000000';
+let activeName = '黑色 Black';
+let drawing = false;
+let curStroke = null;
+const strokes = [];
+
+function updateStatus() {
+  statusEl.textContent = `当前工具: 画笔 | 当前颜色: ${activeName} | 笔画数: ${strokes.length}`;
+  document.title = '无标题 - 画图 (Paint)';
+}
+
+function launchPaint() {
+  launched = true;
+  desktop.style.display = 'none';
+  paintApp.classList.add('open');
+  updateStatus();
+}
+window.launchPaint = launchPaint;
+
+document.getElementById('openBtn').addEventListener('click', launchPaint);
+
+document.querySelectorAll('.swatch').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeColor = btn.dataset.color;
+    activeName = btn.dataset.name;
+    currentSwatch.style.background = activeColor;
+    currentLabel.textContent = activeName;
+    document.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', b === btn));
+    updateStatus();
+  });
+});
+
+function canvasPoint(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(canvas.width, e.clientX - r.left)),
+    y: Math.max(0, Math.min(canvas.height, e.clientY - r.top)),
+  };
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  if (!launched || e.button !== 0) return;
+  const pt = canvasPoint(e);
+  drawing = true;
+  curStroke = { color: activeColor, points: [pt] };
+  ctx.strokeStyle = activeColor;
+  ctx.fillStyle = activeColor;
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!drawing || !curStroke) return;
+  const pt = canvasPoint(e);
+  const prev = curStroke.points[curStroke.points.length - 1];
+  ctx.strokeStyle = curStroke.color;
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(prev.x, prev.y);
+  ctx.lineTo(pt.x, pt.y);
+  ctx.stroke();
+  curStroke.points.push(pt);
+});
+
+window.addEventListener('mouseup', () => {
+  if (!drawing || !curStroke) return;
+  drawing = false;
+  if (curStroke.points.length >= 2) {
+    strokes.push(curStroke);
+  }
+  curStroke = null;
+  updateStatus();
+});
+
+window.__paintState = () => {
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  let redPx = 0, greenPx = 0, yellowPx = 0, darkPx = 0;
+  let redMinX = canvas.width, redMaxX = 0, redMinY = canvas.height, redMaxY = 0, redSumY = 0;
+  let greenMinX = canvas.width, greenMaxX = 0, greenMinY = canvas.height, greenMaxY = 0, greenSumY = 0;
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const i = (y * canvas.width + x) * 4;
+      const r = img[i], g = img[i + 1], b = img[i + 2];
+      if (r > 240 && g > 240 && b > 240) continue;
+      if (r > 170 && g < 110 && b < 110) {
+        redPx++;
+        redSumY += y;
+        if (x < redMinX) redMinX = x;
+        if (x > redMaxX) redMaxX = x;
+        if (y < redMinY) redMinY = y;
+        if (y > redMaxY) redMaxY = y;
+      } else if (g > 120 && r < 110 && b < 120) {
+        greenPx++;
+        greenSumY += y;
+        if (x < greenMinX) greenMinX = x;
+        if (x > greenMaxX) greenMaxX = x;
+        if (y < greenMinY) greenMinY = y;
+        if (y > greenMaxY) greenMaxY = y;
+      } else if (r > 200 && g > 170 && b < 100) {
+        yellowPx++;
+      } else {
+        darkPx++;
+      }
+    }
+  }
+  const byColor = {};
+  for (const s of strokes) {
+    byColor[s.color] = (byColor[s.color] || 0) + 1;
+  }
+  return {
+    launched,
+    activeColor,
+    totalStrokes: strokes.length,
+    strokesByColor: byColor,
+    redPixels: redPx,
+    greenPixels: greenPx,
+    yellowPixels: yellowPx,
+    otherPixels: darkPx,
+    redSpanX: redPx ? redMaxX - redMinX : 0,
+    redSpanY: redPx ? redMaxY - redMinY : 0,
+    redCenterY: redPx ? Math.round(redSumY / redPx) : 0,
+    greenSpanX: greenPx ? greenMaxX - greenMinX : 0,
+    greenSpanY: greenPx ? greenMaxY - greenMinY : 0,
+    greenCenterY: greenPx ? Math.round(greenSumY / greenPx) : 0,
+  };
+};
+</script>
+</body>
+</html>
