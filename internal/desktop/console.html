@@ -463,6 +463,7 @@
 
   /* Waterfall Rows + Expandable Detail Drawer */
   .wf-item {
+    flex-shrink: 0;
     border-radius: 9px;
     background: rgba(255, 255, 255, 0.018);
     border: 1px solid transparent;
@@ -621,6 +622,7 @@
 
   /* Timeline Log Items */
   .log-item {
+    flex-shrink: 0;
     display: grid;
     grid-template-columns: 56px 10px minmax(0, 1fr);
     gap: 8px;
@@ -961,7 +963,7 @@
           <div class="hero-center">
             <div class="hero-status-row">
               <span class="phase-pill" id="phasePill" data-phase="STOPPED">STOPPED</span>
-              <span style="font:11.5px var(--font-mono);color:var(--muted)" id="netSummary">127.0.0.1 → 127.0.0.1:18935</span>
+              <span style="font:11.5px var(--font-mono);color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="netSummary">127.0.0.1 → 127.0.0.1:18935</span>
             </div>
             <div class="hero-headline" id="heroStatus">未启动 · 请在配置页核对网关或点击右上角启动</div>
             <div class="cmd-bar">
@@ -1624,6 +1626,14 @@ function drawCore() {
   requestAnimationFrame(drawCore);
 }
 requestAnimationFrame(drawCore);
+
+/* Prevent accidental browser zoom (Ctrl+Wheel / Ctrl++/-) from clipping the console layout */
+window.addEventListener("wheel", (e) => {
+  if (e.ctrlKey) e.preventDefault();
+}, { passive: false });
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && ["+", "-", "=", "_", "0"].includes(e.key)) e.preventDefault();
+});
 
 /* Initial state pull */
 window.addEventListener("DOMContentLoaded", async () => {

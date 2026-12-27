@@ -902,6 +902,7 @@ func (a *desktopApp) stopService() {
 	}
 	a.state.mu.Unlock()
 	if wasRunning {
+		_ = clearAnnotations()
 		a.pushStateToWeb()
 		a.updateTrayIcon(false)
 	}
