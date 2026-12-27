@@ -2,18 +2,42 @@
 
 Low-latency voice and vision agent for Windows desktops.
 
+## Highlights
+
+- **Native Windows GUI & Capture-Excluded HUD**: Single zero-CGO executable (`-H=windowsgui`) with a WebView2 telemetry console, system-tray minimize, and a topmost Dynamic Island-style floating HUD hidden from screen capture (`WDA_EXCLUDEFROMCAPTURE`) and temporarily click-through (`WS_EX_TRANSPARENT`) during AI pointer/scroll actions.
+- **Full-Screen Screen Annotation Overlay**: Transparent, click-through GDI overlay driven by `["annotate", {...}]` and `["clear"]` actions supporting `circle`, `box`, `arrow`, `path`, multi-line `text` callouts (up to 600 runes), and screen tinting/recoloring (`style`).
+- **Interactive Timeline Waterfall**: Per-turn and per-step latency breakdown (`VAD` / `Intent` / `SSIM` / `VLM` / `Exec`) with clickable detail drawers showing the ASR transcript, full output Action JSON (with one-click copy), target window, and cache hit tags.
+- **Embedded Local Audio Shield (Zero-CGO ONNX)**:
+  - **WASAPI Loopback System AEC**: Captures default speaker output in real time (resampled to 16 kHz mono) and feeds a 512-tap NLMS echo canceller alongside SAPI playback cancellation.
+  - **GTCRN Neural Speech Enhancement**: Embedded 523 KB streaming 16 kHz denoiser (`internal/desktop/models/gtcrn_simple.onnx`) runs ahead of VAD to suppress external speaker music and background chatter.
+  - **3D-Speaker CAM++ Voiceprint Lock**: Embedded 27 MB speaker verification model (`internal/desktop/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`, Kaldi 80-dim Fbank + 192-d cosine similarity) with guided 4-second local enrollment in Settings; non-owner speech is rejected on the client before reaching the GPU worker.
+  - All ONNX models are compiled into `skydrift.exe` via `//go:embed` and executed through Windows' built-in `onnxruntime.dll` (`CreateSessionFromArray`) with no runtime downloads or CGO.
+- **Safety & Desktop Grounding**: Client-only input execution, UI Automation tree snapshots, foreground window/process checks on resume, keyboard-only safe mode, Windows 11 Store app path resolution (`System32`, `%LOCALAPPDATA%\Microsoft\WindowsApps`, `PATH`), and instant user barge-in (`Esc` or mouse movement).
+
+## Latency & Scheduling Optimizations
+
+- **KCP + Pion WebRTC Transport**: Fast private-network signaling over KCP paired with ordered WebRTC data channels, server-side H.264 frame buffering, and LRU peer eviction in the gateway.
+- **Continuous H.264 Stream + Tile SSIM Reuse**: Hardware-accelerated Windows Media Foundation H.264 screen encoding combined with grid SSIM comparison (`>= 0.99` per tile) to reuse unchanged visual prefills across turns.
+- **Speech-Time Speculative Vision Prefill & Adaptive Backoff**: `/preencode` warms the visual prefix while the user is still speaking, with cooldown and animated-scene backoff (`15s` after consecutive invalidations) to avoid GPU contention on games and videos.
+- **Post-Action Burst Frame Reuse & Adaptive Ahead Pipelining**: Reuses freshly arrived post-action H.264 frames directly and adaptively backs off speculative `Ahead` requests when frames change rapidly.
+- **Compact Action Grammar & Resilient Parsing**: Short JSON-array action primitives (`click`, `double`, `right`, `drag`, `type`, `key`, `scroll`, `launch`, `remember`, `wait`, `annotate`, `clear`, `done`) minimize decoding tokens compared to verbose tool-call schemas, with worker-side format normalization and rejected-raw logging.
+- **Context-Aware Stateless Intent Gating (`/intent`)**: Qwen4-based intent classifier (`TASK` / `BACKCHANNEL` / `IGNORE` / `STOP` / `REPLACE`) conditioned on the previous 30 seconds of task context so short follow-up voice instructions route accurately without brittle keyword lists.
+- **Adaptive Thinking & Long-Text Budget**: Fast non-thinking path for routine clicks and guarded `listen-ahead`, selective reasoning for complex steps, expanded token budgets (`800` tokens + truncation retry) for long-form writing, and `Ctrl+H` Find & Replace guidance.
+- **Direct Text Goal Path**: Typed commands bypass SAPI-to-ASR audio roundtrips and go straight to planning.
+- **Optional Basalt MoE Routing Patch**: Lowers MoE GPU routing thresholds (`FP4_MIN_TOKENS` and `g_stream_all_min` from 1024/2048 to 256) to prevent CPU fallback on typical desktop prefill lengths.
+
 ## Architecture
 
 | Path | Runs on | Role |
 |---|---|---|
-| `cmd/skydrift`, `internal/desktop` | Windows | Native GUI + click-through floating HUD, full-screen transparent annotation overlay (circle/box/arrow/path/text/recolor), embedded GTCRN neural denoiser + 3D-Speaker CAM++ voiceprint lock + WASAPI Loopback system AEC, H.264 screen stream + SSIM reuse, UI Automation tree, safety guards, and input execution. |
-| `cmd/gateway`, `internal/rtc` | Linux GPU | KCP signaling + ordered Pion WebRTC data channels, H.264 frame buffering, and LRU peer tracking. |
-| `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, adaptive thinking, and speculative prefill with animated-stream backoff. |
-| `tests/e2e/` | Windows | Optional Playwright long-task benchmark runner. |
+| `cmd/skydrift`, `internal/desktop` | Windows | Native WebView2 GUI + click-through floating HUD, full-screen transparent annotation overlay, embedded GTCRN neural denoiser + CAM++ voiceprint lock + WASAPI loopback AEC, Media Foundation H.264 stream + SSIM reuse, UI Automation tree, safety guards, and input execution. |
+| `cmd/gateway`, `internal/rtc` | Linux GPU | KCP signaling + ordered Pion WebRTC data channels, H.264 frame buffering, and LRU peer eviction. |
+| `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, context-aware `/intent`, adaptive thinking, and speculative `/preencode` with animated-stream backoff. |
+| `tests/e2e/` | Windows | Optional Playwright long-task benchmark runner (including self-contained 500-char `essay` test). |
 
 ## Quick Start
 
-Requires Go 1.26.2+, Python 3.11+, a Linux GPU host, and a Windows x64 desktop reachable over a trusted private network (for example Tailscale UDP).
+Requires Go 1.26.2+, Python 3.11+, a Linux GPU host, and a Windows 11 x64 desktop reachable over a trusted private network (for example Tailscale UDP).
 
 ### 1. Linux GPU host
 
@@ -54,14 +78,18 @@ This lowers both thresholds to `256` and links an isolated `bin/basalt-skydrift`
 
 ### 2. Windows desktop client
 
-Build the standalone GUI executable (`CGO_ENABLED=0`; uses native Windows WebView2, UI Automation, WinMM, SAPI, and Media Foundation):
+Build the standalone GUI executable (`CGO_ENABLED=0`; embeds GTCRN + CAM++ ONNX models and uses native Windows WebView2, ONNX Runtime, WASAPI, UI Automation, WinMM, SAPI, and Media Foundation):
 
 ```powershell
 $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o bin/skydrift.exe ./cmd/skydrift
 ```
 
-Double-click `bin\skydrift.exe` (or run `.\bin\skydrift.exe --ui`) to open the console, configure `DESKTOP_IP` and `GATEWAY_IP`, and connect. Minimize to the tray to use the topmost capture-excluded floating HUD. Press `Esc` or move the pointer to interrupt execution immediately.
+Double-click `bin\skydrift.exe` (or run `.\bin\skydrift.exe --ui`) to open the console:
+- Configure `DESKTOP_IP`, `GATEWAY_IP`, audio shield toggles, and optional 4-second local voiceprint enrollment under **Settings**.
+- Minimize to the system tray to keep the topmost capture-excluded floating HUD active.
+- Click any row in the **Timeline Waterfall** to inspect its ASR transcript, full output Action JSON, and per-stage timings.
+- Press `Esc` or move the pointer to interrupt execution immediately.
 
 ## CLI & Sessions
 
@@ -74,9 +102,9 @@ $net = @('--ip', $env:DESKTOP_IP, '--peer', $env:GATEWAY_IP)
 .\bin\skydrift.exe @net --session work --live --video --microphone
 ```
 
-- **Session checkpoints**: Stored in `%LOCALAPPDATA%\SkyDrift\sessions\desktop-<name>.json`. Manage with `--status`, `--pause`, `--resume --live`, `--cancel`, `--forget`, `--remember "key=val"`, and `--forget-key key`.
+- **Session checkpoints & local profiles**: Session state is stored in `%LOCALAPPDATA%\SkyDrift\sessions\desktop-<name>.json`; UI config and the 192-d local voiceprint vector live in `%LOCALAPPDATA%\SkyDrift\ui-config.json` and `%LOCALAPPDATA%\SkyDrift\voiceprint.json`. Manage sessions with `--status`, `--pause`, `--resume --live`, `--cancel`, `--forget`, `--remember "key=val"`, and `--forget-key key`.
 - **Realtime JSONL mode**: Pass `--realtime` (implied by `--microphone` or `--audio-input`) to exchange JSONL events over stdin/stdout (`response.create`, `response.get`, `response.pause`, `response.resume`, `response.cancel`, `response.replace`, `input_audio_buffer.append`). Closing stdin stops the session.
-- **Safety & audio**: Only the client executes desktop input. Resume checks foreground window handle and process. `--speak` enables Windows SAPI replies with client-side 3A DSP (AEC/NS/AGC); headphones are still recommended for voice barge-in.
+- **Audio flags**: `--speak` enables Windows SAPI replies with client-side 3A DSP (AEC/NS/AGC). Neural denoising, WASAPI loopback AEC, and voiceprint verification are configurable in the GUI Settings page; headphones still give the cleanest barge-in in loud rooms.
 
 ## Verification
 
