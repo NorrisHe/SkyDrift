@@ -116,8 +116,8 @@ For a continuous voice session, use an isolated desktop and headphones.
 .\bin\skydrift.exe @network --session work --live --video --microphone --speak
 ~~~
 
-Or launch the loopback web dashboard (`http://127.0.0.1:18936`) with live desktop
-preview, voice/text controls, and per-step timing telemetry:
+Or launch the native Windows floating HUD (topmost, non-activating, excluded
+from screen capture) with live audio visualizer and expandable timing waterfall:
 
 ~~~powershell
 .\bin\skydrift.exe @network --ui --video --microphone --speak

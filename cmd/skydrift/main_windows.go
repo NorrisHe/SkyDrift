@@ -30,8 +30,7 @@ func main() {
 	flag.IntVar(&o.Steps, "steps", 12, "maximum decisions (1-50)")
 	flag.BoolVar(&o.Video, "video", false, "stream the entire display continuously using H.264")
 	realtime := flag.Bool("realtime", false, "read JSONL events on stdin")
-	ui := flag.Bool("ui", false, "launch local web dashboard")
-	uiAddr := flag.String("ui-addr", "127.0.0.1:18936", "loopback address for --ui")
+	ui := flag.Bool("ui", false, "launch native floating HUD")
 	mic := flag.Bool("microphone", false, "listen to the default microphone")
 	audio := flag.Bool("audio-input", false, "accept PCM via JSONL")
 	speak := flag.Bool("speak", false, "speak replies using Windows SAPI")
@@ -50,7 +49,7 @@ func main() {
 		o.Live = true
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		if err := o.ServeUI(ctx, *uiAddr, *mic, *speak); err != nil && ctx.Err() == nil {
+		if err := o.ServeHUD(ctx, *mic, *speak); err != nil && ctx.Err() == nil {
 			log.Fatal(err)
 		}
 		return
