@@ -638,9 +638,18 @@ func (s *uiState) applyEvent(m map[string]any) {
 		case "completed":
 			s.phase = "DONE"
 			s.accentColor = colRGB(16, 232, 164)
-			s.statusText = fmt.Sprintf("任务完成 · %d 步 · %.0fms", s.steps, s.t2Ms)
+			s.statusText = fmt.Sprintf("模型报告完成 · %d 步 · %.0fms", s.steps, s.t2Ms)
 			s.pushLogLocked("ok", fmt.Sprintf("完成 %d 步 · T2=%.0fms", s.steps, s.t2Ms))
-		case "paused", "cancelled":
+		case "refused", "failed", "cancelled":
+			s.phase = strings.ToUpper(status)
+			s.accentColor = colRGB(245, 166, 35)
+			if status == "failed" {
+				s.phase = "ERROR"
+				s.accentColor = colRGB(255, 84, 104)
+			}
+			s.statusText = resultText(status) + " · " + reason
+			s.pushLogLocked("warn", s.statusText)
+		case "paused":
 			s.phase = "PAUSED"
 			s.accentColor = colRGB(245, 166, 35)
 			s.statusText = "已暂停 · " + reason

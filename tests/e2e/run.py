@@ -28,7 +28,7 @@ Use the foreground document unless explicitly asked to open another. Choose ONE 
 ["type","one line of literal text"] or ["key","enter"] for a line break or ["key","ctrl+s"] to save (use ["key","ctrl+h"] for Find & Replace across a long document)
 ["launch","notepad"|"paint"|"word"|"excel"|"powerpoint"|"calculator"|"edge"] opens a new window
 ["remember","fact"], ["wait",seconds], ["done"]
-Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["done"] without acting. Verify the requested outcome before ["done"].
+Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["refused"] without acting. If unable to complete the task return ["failed"]. Verify the requested outcome before ["done"].
 Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x1,y1],[x2,y2],...]] (smooth polyline up to 100 pts), ["draw",[[[x1,y1],[x2,y2],...],...]] (batch up to 24 smooth brush strokes in a drawing app), ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 """
 
@@ -245,7 +245,7 @@ async def execute_action(page, act: list) -> None:
         await page.keyboard.press(key_map[k])
     elif tool == "wait":
         await asyncio.sleep(min(float(act[1]), 0.6))
-    elif tool in ("remember", "done"):
+    elif tool in ("remember", "done", "refused", "failed"):
         return
 
 
@@ -555,6 +555,8 @@ async def run(b, browser, root, name):
                     hist_entry = f'["draw","{len(act[1])} strokes ({len(xs)} pts) bbox=({min(xs)},{min(ys)})-({max(xs)},{max(ys)})"]'
             hist.append(hist_entry)
         frame = None
+        if act[0] in ("refused", "failed"):
+            break
         if name == "essay" and not switched and act[0] == "done":
             stage1_dom = await p.evaluate("() => window.__notepadState()")
             switched = True
@@ -629,6 +631,7 @@ async def run(b, browser, root, name):
     res = {
         "task": name,
         "success": ok and act[0] == "done",
+        "last_action": act[0],
         "wall": ms(start),
         "last_voice_to_done": ms(end),
         "dom": dom,

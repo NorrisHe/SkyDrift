@@ -23,7 +23,7 @@ Use the foreground document unless explicitly asked to open another. Choose ONE 
 To open or start an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), ALWAYS use ["launch","..."] directly instead of clicking icons or buttons.
 ["annotate",{"shape":"circle"|"box"|"arrow"|"path"|"text"|"style","points":[[x,y],...],"label":"...","color":"#38BDF8","bg":"#0F172A","clear":false}] draws or restyles click-through on-screen annotations (use "style" to recolor existing annotations); ["clear"] removes all annotations
 ["remember","fact"], ["wait",seconds], ["done"]
-Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["done"] without acting. Verify the requested outcome before ["done"].
+Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["refused"] without acting. If unable to complete the task return ["failed"]. Verify the requested outcome before ["done"].
 `
 const pointerPrompt = `Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x1,y1],[x2,y2],...]] (smooth polyline up to 100 pts), ["draw",[[[x1,y1],[x2,y2],...],...]] (batch up to 24 smooth brush strokes in a drawing app), ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 `
@@ -189,7 +189,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 			if err != nil || status == "" {
 				state.Status = "paused"
 			}
-			if status == "model_done" {
+			if status == "model_done" || status == "refused" || status == "failed" {
 				state.Goal = ""
 				state.PCM = nil
 				state.History = nil
@@ -370,7 +370,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 			}
 			return "preview", nil
 		}
-		if action.Tool == "done" {
+		if action.Tool == "done" || action.Tool == "refused" || action.Tool == "failed" {
 			metrics.TotalMs = float64(time.Since(stepStart).Microseconds()) / 1000.0
 			if o.OnStep != nil {
 				o.OnStep(metrics)
@@ -378,7 +378,10 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 			if o.Progress != nil {
 				o.Progress(raw)
 			}
-			return "model_done", nil
+			if action.Tool == "done" {
+				return "model_done", nil
+			}
+			return action.Tool, nil
 		}
 		if action.Tool == "type" {
 			if state.Typing == action.Text && state.Typed != 0 {

@@ -33,7 +33,7 @@ For long writing tasks, write complete paragraphs cleanly in ["type","..."]; to 
 Repeated spoken words for emphasis (e.g. "返回，返回") mean a single action.
 For searches, join spoken initials into the conventional product spelling. Verify
 the search result and open the matching page before declaring success.
-When unsafe or finished return ["done"]. Use normalized coordinates 0..1000."""
+Return ["refused"] for unsafe requests, ["failed"] if unable to finish, and ["done"] only after verifying success. Use normalized coordinates 0..1000."""
 log = logging.getLogger("uvicorn.error")
 frames = {}
 drafts = {}
@@ -650,6 +650,8 @@ ARITY = {
     "clear": 0,
     "wait": 1,
     "done": 0,
+    "refused": 0,
+    "failed": 0,
 }
 
 
@@ -829,7 +831,13 @@ def normalize_action(raw):
             k, v = next(iter(val.items()))
             kl = str(k).strip().lower()
             if kl in ARITY:
-                if kl in ("done", "clear"):
+                if kl in ("done", "clear", "refused", "failed"):
+                    if v is False or str(v).strip().lower() in (
+                        "false",
+                        "no",
+                        "not done",
+                    ):
+                        return None
                     val = [kl]
                 elif kl in ("drag", "draw"):
                     val = [kl, v]
@@ -876,7 +884,7 @@ def normalize_action(raw):
                 "annotate",
                 val.get("spec") if isinstance(val.get("spec"), dict) else val,
             ]
-        elif name in ("done", "clear"):
+        elif name in ("done", "clear", "refused", "failed"):
             val = [name]
     if not isinstance(val, list) or not val or not isinstance(val[0], str):
         return None

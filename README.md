@@ -20,7 +20,7 @@ Low-latency voice and vision agent for Windows desktops.
 - **Continuous H.264 Stream + Tile SSIM Reuse**: Hardware-accelerated Windows Media Foundation H.264 screen encoding combined with grid SSIM comparison (`>= 0.99` per tile) to reuse unchanged visual prefills across turns.
 - **Speech-Time Speculative Vision Prefill & Adaptive Backoff**: `/preencode` warms the visual prefix while the user is still speaking, with cooldown and animated-scene backoff (`15s` after consecutive invalidations) to avoid GPU contention on games and videos.
 - **Post-Action Burst Frame Reuse & Adaptive Ahead Pipelining**: Reuses freshly arrived post-action H.264 frames directly and adaptively backs off speculative `Ahead` requests when frames change rapidly.
-- **Compact Action Grammar & Resilient Parsing**: Short JSON-array action primitives (`click`, `double`, `right`, `drag`, `draw`, `type`, `key`, `scroll`, `launch`, `remember`, `wait`, `annotate`, `clear`, `done`) minimize decoding tokens compared to verbose tool-call schemas, with Catmull-Rom multi-stroke curve smoothing for drawing apps, worker-side format normalization, and rejected-raw logging.
+- **Compact Action Grammar & Resilient Parsing**: Short JSON-array action primitives (`click`, `double`, `right`, `drag`, `draw`, `type`, `key`, `scroll`, `launch`, `remember`, `wait`, `annotate`, `clear`, `refused`, `failed`, `done`) minimize decoding tokens compared to verbose tool-call schemas, with Catmull-Rom multi-stroke curve smoothing for drawing apps, worker-side format normalization, and rejected-raw logging.
 - **Context-Aware Stateless Intent Gating (`/intent`)**: Qwen4-based intent classifier (`TASK` / `BACKCHANNEL` / `IGNORE` / `STOP` / `REPLACE`) conditioned on the previous 30 seconds of task context so short follow-up voice instructions route accurately without brittle keyword lists.
 - **Adaptive Thinking & Long-Text Budget**: Fast non-thinking path for routine clicks and guarded `listen-ahead`, selective reasoning for complex steps, expanded token budgets (`800` tokens + truncation retry) for long-form writing, and `Ctrl+H` Find & Replace guidance.
 - **Direct Text Goal Path**: Typed commands bypass SAPI-to-ASR audio roundtrips and go straight to planning.
@@ -34,6 +34,8 @@ Low-latency voice and vision agent for Windows desktops.
 | `cmd/gateway`, `internal/rtc` | Linux GPU | KCP signaling + ordered Pion WebRTC data channels, H.264 frame buffering, and LRU peer eviction. |
 | `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, context-aware `/intent`, adaptive thinking, and speculative `/preencode` with animated-stream backoff. |
 | `tests/e2e/` | Windows | Optional Playwright long-task benchmark runner (including self-contained 500-char `essay` and multi-color `paint` flower tests). |
+
+Update the client and worker together. Only `done` reports model completion. Unsafe requests return `refused` and unfinished tasks can return `failed`. Neither counts as success.
 
 ## Quick Start
 

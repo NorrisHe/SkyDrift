@@ -95,3 +95,17 @@ func TestInvalidKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalResults(t *testing.T) {
+	for _, tool := range []string{"refused", "failed"} {
+		a, err := parse(`["` + tool + `"]`)
+		if err != nil || a.Tool != tool {
+			t.Fatal(tool, err)
+		}
+		var ui uiState
+		ui.applyEvent(message{"type": "response.done", "response": &response{Status: tool}})
+		if ui.phase == "DONE" || resultText(tool) == "" || !strings.Contains(ui.statusText, resultText(tool)) {
+			t.Fatal(ui.statusText)
+		}
+	}
+}

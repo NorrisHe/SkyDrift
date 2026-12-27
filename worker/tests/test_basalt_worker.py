@@ -10,6 +10,12 @@ import numpy as np
 
 
 class DraftTests(unittest.IsolatedAsyncioTestCase):
+    def test_terminal_actions(self):
+        for name in ("done", "failed", "refused"):
+            raw = f'["{name}"]'
+            self.assertEqual(worker.normalize_action(raw), raw)
+            self.assertIsNone(worker.normalize_action(f'{{"{name}":false}}'))
+
     def setUp(self):
         worker.frames.clear()
         worker.drafts.clear()

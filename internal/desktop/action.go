@@ -28,7 +28,7 @@ type Action struct {
 }
 
 var invalid = errors.New("invalid desktop action")
-var fields = map[string][]string{"click": {"x", "y"}, "double": {"x", "y"}, "right": {"x", "y"}, "drag": {"path"}, "draw": {"strokes"}, "launch": {"app"}, "key": {"key"}, "type": {"text"}, "remember": {"text"}, "scroll": {"notches"}, "wait": {"seconds"}, "annotate": {"spec"}, "clear": {}, "done": {}}
+var fields = map[string][]string{"click": {"x", "y"}, "double": {"x", "y"}, "right": {"x", "y"}, "drag": {"path"}, "draw": {"strokes"}, "launch": {"app"}, "key": {"key"}, "type": {"text"}, "remember": {"text"}, "scroll": {"notches"}, "wait": {"seconds"}, "annotate": {"spec"}, "clear": {}, "done": {}, "failed": {}, "refused": {}}
 
 func unpack(v any) []any {
 	switch a := v.(type) {
@@ -86,7 +86,7 @@ func unpack(v any) []any {
 			return nil
 		}
 		for k, value := range a {
-			if k == "done" {
+			if k == "done" || k == "refused" || k == "failed" {
 				if value == true {
 					return []any{k}
 				}
@@ -128,7 +128,7 @@ func parse(raw string) (Action, error) {
 	a := Action{Tool: tool}
 	args := items[1:]
 	switch tool {
-	case "done", "clear":
+	case "done", "clear", "refused", "failed":
 		return a, nil
 	case "annotate":
 		return parseAnnotate(args[0])

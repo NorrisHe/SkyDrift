@@ -108,6 +108,7 @@ func resultText(status string) string {
 		"paused":     "任务已暂停",
 		"cancelled":  "任务已取消",
 		"failed":     "任务失败",
+		"refused":    "已拒绝执行",
 		"incomplete": "已达到操作步数上限",
 	}[status]
 }
@@ -747,6 +748,8 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 					} else {
 						s.finish("failed", msg)
 					}
+				case res.status == "refused" || res.status == "failed":
+					s.finish(res.status, "model_"+res.status)
 				case res.status == "model_done":
 					s.finish("completed", "model_done")
 				default:
