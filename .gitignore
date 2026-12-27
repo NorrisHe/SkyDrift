@@ -39,7 +39,6 @@ Thumbs.db
 *.nsys-rep
 *.qdstrm
 *.basalt
-*.omni
 *.so
 *.o
 *.sve

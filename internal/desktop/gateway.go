@@ -61,7 +61,6 @@ type Turn struct {
 	After         int64    `json:"after_ns,omitempty"`
 	Key           bool     `json:"key,omitempty"`
 	Units         [][]byte `json:"units,omitempty"`
-	Single        bool     `json:"single_action"`
 	Active        bool     `json:"active,omitempty"`
 }
 
@@ -267,43 +266,26 @@ func infer(ctx context.Context, url string, t Turn) (string, error) {
 	default:
 		url += "/visual"
 	}
-	t.Single = true
 	data, err := json.Marshal(t)
 	if err != nil {
 		return "", err
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	backoff := 30 * time.Millisecond
-	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		res, err := workerClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		if res.StatusCode == 429 && time.Now().Before(deadline) {
-			res.Body.Close()
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(backoff):
-				if backoff < 100*time.Millisecond {
-					backoff += 20 * time.Millisecond
-				}
-				continue
-			}
-		}
-		defer res.Body.Close()
-		if res.StatusCode != 200 {
-			return "", fmt.Errorf("inference returned %d", res.StatusCode)
-		}
-		var action string
-		err = json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&action)
-		return action, err
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return "", err
 	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := workerClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return "", fmt.Errorf("inference returned %d", res.StatusCode)
+	}
+	var action string
+	err = json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&action)
+	return action, err
 }
 
 type trackedConn struct {

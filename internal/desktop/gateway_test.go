@@ -22,7 +22,7 @@ func TestWebRTC(t *testing.T) {
 	img := bytes.Repeat([]byte{3, 4}, 250000)
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var v Turn
-		if err := json.NewDecoder(r.Body).Decode(&v); err != nil || !bytes.Equal(v.PCM, pcm) || !v.Single {
+		if err := json.NewDecoder(r.Body).Decode(&v); err != nil || !bytes.Equal(v.PCM, pcm) {
 			t.Error("corrupt turn")
 		}
 		if r.URL.Path == "/intent" {
@@ -76,11 +76,10 @@ func testChannel(t *testing.T, ctx context.Context, url string) *rtc.Channel {
 	return ch
 }
 
-func TestVideoPreencodeAndFastRetry(t *testing.T) {
+func TestVideoPreencodeAndWakeup(t *testing.T) {
 	streamID := strings.Repeat("a", 32)
 	pcm := bytes.Repeat([]byte{1, 2}, 1600)
 	preencoded := make(chan preencodeJob, 4)
-	var videoCalls atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/preencode":
@@ -96,10 +95,6 @@ func TestVideoPreencodeAndFastRetry(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]string{"status": "encoded"})
 		case "/video":
-			if videoCalls.Add(1) == 1 {
-				w.WriteHeader(429)
-				return
-			}
 			var turn Turn
 			if err := json.NewDecoder(r.Body).Decode(&turn); err != nil {
 				t.Errorf("bad video payload: %v", err)
@@ -164,9 +159,8 @@ func TestVideoPreencodeAndFastRetry(t *testing.T) {
 	if err != nil || action != `["done"]` {
 		t.Fatalf("infer failed: action=%q err=%v", action, err)
 	}
-	// Must complete well under the old 500ms 429 retry sleep.
 	if elapsed > 400*time.Millisecond {
-		t.Fatalf("expected fast event-driven wakeup and 429 retry, took %v", elapsed)
+		t.Fatalf("expected fast event-driven wakeup, took %v", elapsed)
 	}
 }
 

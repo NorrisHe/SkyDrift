@@ -23,8 +23,8 @@ individually. Bringing the terminal forward can itself pause the task.
 
 Resume checks the foreground window handle, process and title, then takes a
 new screenshot. Return to the original tab first. Identical titles can still
-hide a document change. A renamed document or an older checkpoint without
-a title may require a new goal. Pausing preserves changes already made.
+hide a document change. A renamed document may require a new goal. Pausing
+preserves changes already made.
 
 When typing stops mid-action, the client records the intended text and the number of characters delivered when available. Verify the caret and text before resuming. A late inference response is discarded. The server may finish computing it.
 
@@ -34,16 +34,10 @@ Restate the complete new goal. Only explicit notes carry over. Use
 Use `--cancel` to discard unfinished work while keeping notes or `--forget`
 to clear both. Neither command undoes desktop input or deletes documents. Use one live session per desktop.
 
-Session files are plaintext under `%LOCALAPPDATA%\SkyDrift\sessions`.
-The Go client uses `desktop-<name>.json`. If absent, it reads the original
-`session-<name>.json` without modifying it. Stop the old client first.
-Resume requires the same window. Text goals are synthesized again. For
-voice goals, restore the original `bin/desktop-*/goal.pcm` before resuming.
-After a successful import the new file takes precedence. Forgetting a task
-does not erase the original file or recording. A paused session keeps
-the audio needed to resume. Notes and recent actions accompany requests.
-Keep secrets out of notes. The client retains at most 12 notes of 200
-characters each.
+Session files are plaintext under `%LOCALAPPDATA%\SkyDrift\sessions` as
+`desktop-<name>.json`. A paused session keeps the text goal or audio needed to
+resume. Notes and recent actions accompany requests. Keep secrets out of notes.
+The client retains at most 12 notes of 200 characters each.
 
 ## Update saved notes
 
@@ -135,7 +129,6 @@ Selecting `--microphone` or `--audio-input` already starts realtime mode.
 - `--audio-input` accepts `input_audio_buffer.append` events with a unique
   `event_id` and Base64 `audio`. Send 1 to 50 complete 20 ms blocks of
   16 kHz mono PCM16LE per event. End each turn with one second of silence
-  within the 28-second limit. A stream that stops after at least 500 ms of
-  silence also ends the turn after 150 ms without another chunk.
+  within the 28-second limit.
 
 Closing stdin stops the session. Use Ctrl+C to interrupt a running client.

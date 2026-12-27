@@ -286,16 +286,10 @@ func (s *session) listen() {
 	}
 	defer cancelSpec()
 	for {
-		// Older PCM clients stop sending after exactly 500 ms of silence.
-		var idle <-chan time.Time
-		if s.audio && d.quiet >= 50 {
-			idle = time.After(150 * time.Millisecond)
-		}
 		var data []byte
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-idle:
 		case data = <-s.blocks:
 		}
 		var raw, ref [160]int16

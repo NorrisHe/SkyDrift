@@ -35,7 +35,7 @@ func main() {
 	flag.StringVar(&o.Network.Local, "ip", "127.0.0.1", "local Tailscale IPv4 or loopback")
 	flag.StringVar(&o.Network.Peer, "peer", "127.0.0.1", "trusted gateway IPv4")
 	flag.IntVar(&o.Network.Port, "port", 18935, "KCP signaling port")
-	flag.StringVar(&o.Goal, "goal", "", "spoken goal synthesized by Windows")
+	flag.StringVar(&o.Goal, "goal", "", "text goal to execute")
 	flag.StringVar(&o.PCM, "pcm", "", "16 kHz mono PCM16LE file")
 	flag.StringVar(&o.Session, "session", "", "named local task")
 	flag.StringVar(&o.Remember, "remember", "", "save a note or key=value")

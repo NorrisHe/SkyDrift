@@ -18,20 +18,18 @@ import (
 )
 
 type checkpoint struct {
-	Status     string
-	Notes      []string
-	History    []string
-	Facts      []string
-	LegacyGoal string `json:",omitempty"`
-	LegacyPCM  string `json:",omitempty"`
-	Window     window
-	Goal       string `json:",omitempty"`
-	PCM        []byte
-	Keyboard   bool
-	Owner      string
-	Typing     string
-	Writer     string
-	Typed      int
+	Status   string
+	Notes    []string
+	History  []string
+	Facts    []string
+	Window   window
+	Goal     string `json:",omitempty"`
+	PCM      []byte
+	Keyboard bool
+	Owner    string
+	Typing   string
+	Writer   string
+	Typed    int
 }
 
 type StepMetrics struct {
@@ -101,85 +99,13 @@ func (s *checkpoint) note(text, forget string) error {
 	return nil
 }
 
-func readLegacy(path string, s *checkpoint) error {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var old struct {
-		Status, Typing      string
-		Typed               *int
-		Keyboard            bool
-		Notes, Facts, Audio []string
-		History, Window     []json.RawMessage
-	}
-	if err := json.Unmarshal(data, &old); err != nil {
-		return err
-	}
-	s.Status, s.Notes, s.Keyboard, s.Facts = old.Status, old.Notes, old.Keyboard, old.Facts
-	if s.Status == "running" {
-		s.Status = "paused"
-	}
-	s.Typing = old.Typing
-	if old.Typed != nil {
-		s.Typed = *old.Typed
-	} else if s.Typing != "" {
-		s.Typed = -1
-	}
-	for _, action := range old.History {
-		s.History = append(s.History, string(action))
-	}
-	if len(old.Audio) == 2 {
-		s.LegacyGoal, s.LegacyPCM = old.Audio[0], old.Audio[1]
-	}
-	if len(old.Window) == 3 {
-		for i, dst := range []any{&s.Window.Handle, &s.Window.PID, &s.Window.Title} {
-			if err := json.Unmarshal(old.Window[i], dst); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (s *checkpoint) resumeAudio() error {
-	if s.Goal != "" && len(s.PCM) == 0 && s.LegacyGoal == "" && s.LegacyPCM == "" {
+	if s.Goal != "" {
 		return nil
-	}
-	var err error
-	if s.LegacyGoal != "" {
-		s.PCM, err = synth(s.LegacyGoal)
-	} else if s.LegacyPCM != "" {
-		// Legacy recordings must stay inside the local run directory.
-		root, e := os.OpenRoot("bin")
-		if e != nil {
-			return e
-		}
-		defer root.Close()
-		base, e := filepath.Abs("bin")
-		if e != nil {
-			return e
-		}
-		path, e := filepath.Abs(s.LegacyPCM)
-		if e != nil {
-			return e
-		}
-		rel, e := filepath.Rel(base, path)
-		if e != nil || !strings.HasPrefix(rel, "desktop-") || filepath.Base(rel) != "goal.pcm" {
-			return errors.New("expected a local desktop recording under bin")
-		}
-		s.PCM, err = root.ReadFile(rel)
-	}
-	if err != nil {
-		return err
 	}
 	if len(s.PCM) == 0 || len(s.PCM) > 960000 || len(s.PCM)%2 != 0 {
 		return errors.New("missing or invalid session audio")
 	}
-	s.LegacyGoal, s.LegacyPCM = "", ""
 	return nil
 }
 
@@ -212,11 +138,7 @@ func edit(name string, fn func(*checkpoint) error) error {
 		if err = json.Unmarshal(data, &s); err != nil {
 			return err
 		}
-	} else if os.IsNotExist(err) {
-		if err := readLegacy(filepath.Join(dir, "session-"+name+".json"), &s); err != nil {
-			return err
-		}
-	} else {
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err = fn(&s); err != nil {

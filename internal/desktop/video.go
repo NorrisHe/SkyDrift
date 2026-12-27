@@ -97,19 +97,14 @@ func runPreencoder(ctx context.Context, url string, jobs <-chan preencodeJob) {
 			}
 			call, cancel := context.WithTimeout(ctx, 2*time.Second)
 			req, err := http.NewRequestWithContext(call, http.MethodPost, endpoint, bytes.NewReader(data))
-			unsupported := false
 			if err == nil {
 				req.Header.Set("Content-Type", "application/json")
 				if res, doErr := workerClient.Do(req); doErr == nil {
-					unsupported = res.StatusCode == http.StatusNotFound
 					_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 					res.Body.Close()
 				}
 			}
 			cancel()
-			if unsupported {
-				return
-			}
 		}
 	}
 }

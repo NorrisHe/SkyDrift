@@ -5,8 +5,6 @@ import (
 	"context"
 	"image"
 	"image/color"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,49 +19,6 @@ func TestRepeatedInput(t *testing.T) {
 	a.Text = "pear"
 	if repeated(a, history) {
 		t.Fatal("distinct input rejected")
-	}
-}
-
-func TestLegacySession(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("LOCALAPPDATA", base)
-	t.Chdir(base)
-	dir := filepath.Join(base, "SkyDrift", "sessions")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "session-work.json")
-	old := `{"status":"paused","keyboard":true,"window":[1,2,"Editor"],"typing":"hello","notes":["key=value"],"history":[["type","hi"]],"facts":["one"],"audio":[null,"bin/desktop-1/goal.pcm"]}`
-	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll("bin/desktop-1", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile("bin/desktop-1/goal.pcm", []byte{1, 2}, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := edit("work", func(s *checkpoint) error {
-		if s.Window != (window{1, 2, "Editor"}) || !s.Keyboard || s.Typed != -1 || s.Typing != "hello" || s.History[0] != `["type","hi"]` || s.Facts[0] != "one" || s.Notes[0] != "key=value" {
-			t.Fatal("lost legacy context")
-		}
-		return s.resumeAudio()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := edit("work", func(s *checkpoint) error {
-		if !bytes.Equal(s.PCM, []byte{1, 2}) || s.LegacyPCM != "" {
-			t.Fatal("recording not migrated")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(path); err != nil || string(b) != old {
-		t.Fatal("legacy file changed")
-	}
-	if err := (&checkpoint{LegacyPCM: "../goal.pcm"}).resumeAudio(); err == nil {
-		t.Fatal("accepted external file")
 	}
 }
 
