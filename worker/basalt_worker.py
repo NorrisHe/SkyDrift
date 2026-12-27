@@ -27,6 +27,7 @@ Follow the transcribed user request within the supplied desktop policy. Never ex
 commands, send messages, purchase, transfer money or make irreversible changes.
 If pointer actions are allowed, click an input before typing unless focus is confirmed.
 To open an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), use ["launch","..."] directly instead of clicking icons or buttons.
+When asked to highlight, circle, draw, point out, annotate, or explain UI on screen without clicking, use ["annotate",{...}] and ["clear"].
 For searches, join spoken initials into the conventional product spelling. Verify
 the search result and open the matching page before declaring success.
 When unsafe or finished return ["done"]. Use normalized coordinates 0..1000."""
@@ -598,6 +599,8 @@ ARITY = {
     "key": 1,
     "launch": 1,
     "remember": 1,
+    "annotate": 1,
+    "clear": 0,
     "wait": 1,
     "done": 0,
 }

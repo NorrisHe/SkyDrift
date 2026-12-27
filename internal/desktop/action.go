@@ -10,15 +10,24 @@ import (
 	"unicode/utf8"
 )
 
+type Annotation struct {
+	Shape string
+	Label string
+	Color string
+	Bg    string
+	Clear bool
+}
+
 type Action struct {
-	Tool   string
-	Text   string
-	Number float64
-	Points []image.Point
+	Tool     string
+	Text     string
+	Number   float64
+	Points   []image.Point
+	Annotate *Annotation
 }
 
 var invalid = errors.New("invalid desktop action")
-var fields = map[string][]string{"click": {"x", "y"}, "double": {"x", "y"}, "right": {"x", "y"}, "drag": {"path"}, "launch": {"app"}, "key": {"key"}, "type": {"text"}, "remember": {"text"}, "scroll": {"notches"}, "wait": {"seconds"}, "done": {}}
+var fields = map[string][]string{"click": {"x", "y"}, "double": {"x", "y"}, "right": {"x", "y"}, "drag": {"path"}, "launch": {"app"}, "key": {"key"}, "type": {"text"}, "remember": {"text"}, "scroll": {"notches"}, "wait": {"seconds"}, "annotate": {"spec"}, "clear": {}, "done": {}}
 
 func unpack(v any) []any {
 	switch a := v.(type) {
@@ -40,6 +49,12 @@ func unpack(v any) []any {
 			keys, ok := fields[name]
 			if !ok {
 				return nil
+			}
+			if name == "annotate" {
+				if spec, ok := a["spec"].(map[string]any); ok {
+					return []any{"annotate", spec}
+				}
+				return []any{"annotate", a}
 			}
 			out := []any{name}
 			if len(keys) == 2 {
@@ -112,8 +127,10 @@ func parse(raw string) (Action, error) {
 	a := Action{Tool: tool}
 	args := items[1:]
 	switch tool {
-	case "done":
+	case "done", "clear":
 		return a, nil
+	case "annotate":
+		return parseAnnotate(args[0])
 	case "click", "double", "right", "drag":
 		path := []any{args}
 		if tool == "drag" {
@@ -147,6 +164,177 @@ func parse(raw string) (Action, error) {
 		}
 	}
 	return a, nil
+}
+
+var annotationColors = map[string]string{
+	"red":     "#EF4444",
+	"green":   "#22C55E",
+	"blue":    "#3B82F6",
+	"cyan":    "#38BDF8",
+	"teal":    "#14B8A6",
+	"yellow":  "#FACC15",
+	"amber":   "#F59E0B",
+	"orange":  "#F97316",
+	"purple":  "#A855F7",
+	"pink":    "#EC4899",
+	"white":   "#F8FAFC",
+	"black":   "#0F172A",
+	"gray":    "#64748B",
+	"grey":    "#64748B",
+	"slate":   "#1E293B",
+	"crimson": "#DC2626",
+	"lime":    "#84CC16",
+	"gold":    "#EAB308",
+}
+
+var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+func normalizeColor(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", true
+	}
+	if mapped, ok := annotationColors[strings.ToLower(s)]; ok {
+		return mapped, true
+	}
+	if len(s) == 4 && s[0] == '#' {
+		expanded := "#" + string([]byte{s[1], s[1], s[2], s[2], s[3], s[3]})
+		if hexColorRe.MatchString(expanded) {
+			return strings.ToUpper(expanded), true
+		}
+	}
+	if hexColorRe.MatchString(s) {
+		return strings.ToUpper(s), true
+	}
+	return "", false
+}
+
+func parsePointPair(v any) (image.Point, bool) {
+	xy, ok := v.([]any)
+	if !ok || len(xy) != 2 {
+		return image.Point{}, false
+	}
+	x, xok := xy[0].(float64)
+	y, yok := xy[1].(float64)
+	if !xok || !yok || x < 0 || x > 1000 || y < 0 || y > 1000 {
+		return image.Point{}, false
+	}
+	return image.Pt(int(math.RoundToEven(x)), int(math.RoundToEven(y))), true
+}
+
+func parseAnnotate(v any) (Action, error) {
+	spec, ok := v.(map[string]any)
+	if !ok {
+		return Action{}, invalid
+	}
+	ann := &Annotation{}
+	if s, ok := spec["shape"].(string); ok {
+		ann.Shape = strings.ToLower(strings.TrimSpace(s))
+	} else if s, ok := spec["kind"].(string); ok {
+		ann.Shape = strings.ToLower(strings.TrimSpace(s))
+	}
+	switch ann.Shape {
+	case "", "circle", "box", "arrow", "path", "text", "style":
+	case "rect", "rectangle", "highlight":
+		ann.Shape = "box"
+	case "line", "freehand", "draw":
+		ann.Shape = "path"
+	case "ring", "oval", "ellipse":
+		ann.Shape = "circle"
+	case "label", "note":
+		ann.Shape = "text"
+	default:
+		return Action{}, invalid
+	}
+
+	if s, ok := spec["label"].(string); ok {
+		ann.Label = strings.TrimSpace(s)
+	} else if s, ok := spec["text"].(string); ok {
+		ann.Label = strings.TrimSpace(s)
+	}
+	if utf8.RuneCountInString(ann.Label) > 200 || strings.IndexFunc(ann.Label, func(c rune) bool { return c < 32 }) >= 0 {
+		return Action{}, invalid
+	}
+
+	rawColor, _ := spec["color"].(string)
+	if rawColor == "" {
+		rawColor, _ = spec["fg"].(string)
+	}
+	col, ok := normalizeColor(rawColor)
+	if !ok {
+		return Action{}, invalid
+	}
+	ann.Color = col
+
+	rawBg, _ := spec["bg"].(string)
+	if rawBg == "" {
+		rawBg, _ = spec["background"].(string)
+	}
+	bg, ok := normalizeColor(rawBg)
+	if !ok {
+		return Action{}, invalid
+	}
+	ann.Bg = bg
+
+	if clr, ok := spec["clear"].(bool); ok {
+		ann.Clear = clr
+	}
+
+	var pts []image.Point
+	if rawPts := spec["points"]; rawPts != nil {
+		if pt, ok := parsePointPair(rawPts); ok {
+			pts = append(pts, pt)
+		} else if list, ok := rawPts.([]any); ok {
+			if len(list) > 100 {
+				return Action{}, invalid
+			}
+			for _, item := range list {
+				pt, ok := parsePointPair(item)
+				if !ok {
+					return Action{}, invalid
+				}
+				pts = append(pts, pt)
+			}
+		} else {
+			return Action{}, invalid
+		}
+	} else if spec["x"] != nil && spec["y"] != nil {
+		pt, ok := parsePointPair([]any{spec["x"], spec["y"]})
+		if !ok {
+			return Action{}, invalid
+		}
+		pts = append(pts, pt)
+	}
+
+	if ann.Shape == "" {
+		switch {
+		case len(pts) == 0 && (ann.Color != "" || ann.Bg != ""):
+			ann.Shape = "style"
+		case len(pts) == 1 && ann.Label != "":
+			ann.Shape = "text"
+		case len(pts) == 1:
+			ann.Shape = "circle"
+		case len(pts) == 2:
+			ann.Shape = "box"
+		case len(pts) >= 3:
+			ann.Shape = "path"
+		default:
+			return Action{}, invalid
+		}
+	}
+	if ann.Shape == "style" {
+		if ann.Color == "" && ann.Bg == "" {
+			return Action{}, invalid
+		}
+	} else if len(pts) == 0 {
+		return Action{}, invalid
+	} else if (ann.Shape == "arrow" || ann.Shape == "path") && len(pts) < 2 {
+		return Action{}, invalid
+	} else if ann.Shape == "text" && ann.Label == "" {
+		return Action{}, invalid
+	}
+
+	return Action{Tool: "annotate", Points: pts, Annotate: ann}, nil
 }
 
 func physical(p, size image.Point, b image.Rectangle) image.Point {

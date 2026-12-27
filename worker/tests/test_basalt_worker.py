@@ -321,3 +321,13 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             s2.predict("玩游戏")
             self.assertIsNone(s2.draft)
             gen3.assert_not_called()
+
+    async def test_generate_accepts_annotate_and_clear_actions(self):
+        img = {"image_url": {"url": "img"}}
+        ann = '["annotate",{"shape":"circle","points":[[500,400]],"label":"点这里"}]'
+        with patch.object(worker, "chat_with_usage", AsyncMock(return_value=(ann, 0))):
+            self.assertEqual(await worker.generate("ui", "圈出这里", img), ann)
+        with patch.object(
+            worker, "chat_with_usage", AsyncMock(return_value=('["clear"]', 0))
+        ):
+            self.assertEqual(await worker.generate("ui", "清除标注", img), '["clear"]')

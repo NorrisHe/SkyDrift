@@ -264,7 +264,7 @@ func launch(ctx context.Context, name string) error {
 }
 
 func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, keyboard bool, sent *int) error {
-	if keyboard && (len(a.Points) > 0 || a.Tool == "scroll") {
+	if keyboard && a.Tool != "annotate" && (len(a.Points) > 0 || a.Tool == "scroll") {
 		return errors.New("pointer disabled")
 	}
 	if err := g.check(ctx); err != nil {
@@ -273,6 +273,13 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 	switch a.Tool {
 	case "remember":
 		return nil
+	case "annotate":
+		if a.Annotate == nil {
+			return invalid
+		}
+		return applyAnnotation(*a.Annotate, a.Points, size, g.screen)
+	case "clear":
+		return clearAnnotations()
 	case "launch":
 		return launch(ctx, a.Text)
 	case "wait":

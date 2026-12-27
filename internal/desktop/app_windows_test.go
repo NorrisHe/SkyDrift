@@ -3,6 +3,7 @@ package desktop
 import (
 	"bufio"
 	"encoding/json"
+	"image"
 	"io"
 	"os"
 	"strings"
@@ -166,5 +167,37 @@ func TestWithHUDClickThroughTogglesExStyle(t *testing.T) {
 	}
 	if hudClickThrough.Load() != 0 {
 		t.Fatalf("expected click-through counter reset to 0, got %d", hudClickThrough.Load())
+	}
+}
+
+func TestAnnotationOverlayStateAndStyle(t *testing.T) {
+	defer closeAnnotations()
+	screen := image.Rect(0, 0, 1280, 720)
+	size := image.Pt(1280, 720)
+	if err := applyAnnotation(Annotation{Shape: "circle", Label: "Layer Mask", Color: "#38BDF8", Bg: "#0F172A"}, []image.Point{{500, 400}}, size, screen); err != nil {
+		t.Fatalf("applyAnnotation circle failed: %v", err)
+	}
+	if err := applyAnnotation(Annotation{Shape: "arrow", Label: "Step 1"}, []image.Point{{300, 300}, {480, 380}}, size, screen); err != nil {
+		t.Fatalf("applyAnnotation arrow failed: %v", err)
+	}
+	if annotationCount() != 2 {
+		t.Fatalf("expected 2 annotations, got %d", annotationCount())
+	}
+	// Restyling should update colors on existing annotations without erasing them.
+	if err := applyAnnotation(Annotation{Shape: "style", Color: "#FACC15", Bg: "#1E293B"}, nil, size, screen); err != nil {
+		t.Fatalf("applyAnnotation style failed: %v", err)
+	}
+	screenOverlay.mu.Lock()
+	gotCol := screenOverlay.items[0].Color
+	gotBg := screenOverlay.items[0].Bg
+	screenOverlay.mu.Unlock()
+	if gotCol != colRGB(250, 204, 21) || gotBg != colRGB(30, 41, 59) {
+		t.Fatalf("unexpected restyled colors: fg=%+v bg=%+v", gotCol, gotBg)
+	}
+	if err := clearAnnotations(); err != nil {
+		t.Fatalf("clearAnnotations failed: %v", err)
+	}
+	if annotationCount() != 0 {
+		t.Fatalf("expected 0 annotations after clear, got %d", annotationCount())
 	}
 }

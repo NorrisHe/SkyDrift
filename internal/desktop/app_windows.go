@@ -88,7 +88,8 @@ const (
 	menuToggleHUD   = 1002
 	menuToggleSvc   = 1003
 	menuToggleMic   = 1004
-	menuExitApp     = 1005
+	menuClearAnn    = 1005
+	menuExitApp     = 1006
 	hudAnimTimerID  = 42
 	hudAnimTimerMs  = 16 // ~60fps spring & shimmer motion
 	hudMaxPillDipW  = 524
@@ -998,6 +999,9 @@ func (a *desktopApp) showTrayMenu() {
 	} else {
 		addItem(menuToggleMic, "静音麦克风")
 	}
+	if annotationCount() > 0 {
+		addItem(menuClearAnn, "清除屏幕标注")
+	}
 	pAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	addItem(menuExitApp, "退出 SkyDrift")
 
@@ -1018,6 +1022,8 @@ func (a *desktopApp) showTrayMenu() {
 		}
 	case menuToggleMic:
 		a.toggleMic()
+	case menuClearAnn:
+		_ = clearAnnotations()
 	case menuExitApp:
 		a.quit()
 	}
@@ -1028,6 +1034,7 @@ func (a *desktopApp) quit() {
 		return
 	}
 	a.stopService()
+	closeAnnotations()
 	a.removeTray()
 	a.rootCancel()
 	if a.mainHwnd != 0 {

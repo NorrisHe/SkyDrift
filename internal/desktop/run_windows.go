@@ -21,6 +21,7 @@ Use the foreground document unless explicitly asked to open another. Choose ONE 
 ["type","one line of literal text"] or ["key","enter"] for a line break or ["key","ctrl+s"] to save
 ["launch","browser"|"chrome"|"edge"|"firefox"|"vscode"|"explorer"|"notepad"|"paint"|"word"|"excel"|"powerpoint"|"calculator"] opens a new window
 To open or start an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), ALWAYS use ["launch","..."] directly instead of clicking icons or buttons.
+["annotate",{"shape":"circle"|"box"|"arrow"|"path"|"text"|"style","points":[[x,y],...],"label":"...","color":"#38BDF8","bg":"#0F172A","clear":false}] draws or restyles click-through on-screen annotations (use "style" to recolor existing annotations); ["clear"] removes all annotations
 ["remember","fact"], ["wait",seconds], ["done"]
 Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["done"] without acting. Verify the requested outcome before ["done"].
 `
@@ -423,14 +424,14 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 			state.Typed = 0
 			state.Writer = ""
 		}
-		if len(action.Points) > 0 {
+		if len(action.Points) > 0 && action.Tool != "annotate" {
 			g.point = physical(action.Points[len(action.Points)-1], size, g.screen)
 		}
 		lastActionAt = time.Now()
 		raw = strings.TrimSpace(raw)
 		state.History = append(state.History, raw)
 		state.History = state.History[max(0, len(state.History)-8):]
-		if action.Tool != "remember" {
+		if action.Tool != "remember" && action.Tool != "annotate" && action.Tool != "clear" {
 			deadline := lastActionAt.Add(120 * time.Millisecond)
 			if action.Tool == "launch" {
 				after = 0
