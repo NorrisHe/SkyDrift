@@ -155,7 +155,7 @@ func firstExisting(paths ...string) string {
 	return ""
 }
 
-func launch(ctx context.Context, name, root string) error {
+func launch(ctx context.Context, name string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	office := filepath.Join(os.Getenv("ProgramFiles"), "Microsoft Office", "root", "Office16")
 	edge := firstExisting(
@@ -202,7 +202,11 @@ func launch(ctx context.Context, name, root string) error {
 	}
 	var doc string
 	if name == "notepad" {
-		f, err := os.CreateTemp(root, "sky-*.txt")
+		dir := filepath.Join(os.TempDir(), "skydrift")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(dir, "sky-*.txt")
 		if err != nil {
 			return err
 		}
@@ -246,7 +250,7 @@ func launch(ctx context.Context, name, root string) error {
 	return nil
 }
 
-func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, root string, keyboard bool, sent *int) error {
+func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, keyboard bool, sent *int) error {
 	if keyboard && (len(a.Points) > 0 || a.Tool == "scroll") {
 		return errors.New("pointer disabled")
 	}
@@ -257,7 +261,7 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, r
 	case "remember":
 		return nil
 	case "launch":
-		return launch(ctx, a.Text, root)
+		return launch(ctx, a.Text)
 	case "wait":
 		return g.wait(ctx, time.Duration(a.Number*float64(time.Second)))
 	case "key":

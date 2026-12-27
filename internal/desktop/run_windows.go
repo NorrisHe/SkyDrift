@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -152,19 +151,6 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}()
 		go watchOwner(ctx, o.Session, owner, cancel)
 	}
-	root, err := filepath.Abs("bin")
-	if err != nil {
-		return "", err
-	}
-	if o.Live {
-		if err = os.MkdirAll(root, 0700); err != nil {
-			return "", err
-		}
-		root, err = os.MkdirTemp(root, "desktop-")
-		if err != nil {
-			return "", err
-		}
-	}
 	waitUserRelease(ctx, 350*time.Millisecond)
 	w.GetAsyncKeyState(27)
 	g := guard{freeze: o.freeze, win: win, point: cursor(), screen: bounds()}
@@ -193,7 +179,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		return "", err
 	}
 	if o.Start != "" {
-		if err = launch(ctx, o.Start, root); err != nil {
+		if err = launch(ctx, o.Start); err != nil {
 			return "", err
 		}
 		g.win = foreground()
@@ -349,7 +335,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}
 		sent := 0
 		execStart := time.Now()
-		if err = g.execute(ctx, u, action, size, root, state.Keyboard, &sent); err != nil {
+		if err = g.execute(ctx, u, action, size, state.Keyboard, &sent); err != nil {
 			if action.Tool == "type" {
 				state.Typed = sent
 				if o.Session != "" {
