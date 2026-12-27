@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestUIStateAndHitTest(t *testing.T) {
@@ -119,5 +121,50 @@ func TestStepVideoAfterAndAdaptivePipe(t *testing.T) {
 	p.recordHit()
 	if p.misses != 0 {
 		t.Fatalf("recordHit should clear misses, got %d", p.misses)
+	}
+}
+
+func TestWithHUDClickThroughTogglesExStyle(t *testing.T) {
+	ran := false
+	if err := withHUDClickThrough(func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("withHUDClickThrough without HUD failed: ran=%v err=%v", ran, err)
+	}
+	cls, _ := syscall.UTF16PtrFromString("STATIC")
+	hwnd, _, _ := pCreateWindowExW.Call(
+		wsExTopmost|wsExToolWindow|wsExLayered|wsExNoActivate,
+		uintptr(unsafe.Pointer(cls)), 0, wsPopup,
+		0, 0, 10, 10, 0, 0, 0, 0,
+	)
+	if hwnd == 0 {
+		t.Skip("unable to create Win32 test window in this environment")
+	}
+	defer pDestroyWindow.Call(hwnd)
+
+	globalAppMu.Lock()
+	prev := globalApp
+	globalApp = &desktopApp{hudHwnd: hwnd}
+	globalAppMu.Unlock()
+	defer func() {
+		globalAppMu.Lock()
+		globalApp = prev
+		globalAppMu.Unlock()
+	}()
+
+	var insideStyle uintptr
+	if err := withHUDClickThrough(func() error {
+		insideStyle, _, _ = pGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		return nil
+	}); err != nil {
+		t.Fatalf("withHUDClickThrough returned error: %v", err)
+	}
+	if insideStyle&wsExTransparent == 0 {
+		t.Fatalf("expected WS_EX_TRANSPARENT set inside callback, got 0x%x", insideStyle)
+	}
+	afterStyle, _, _ := pGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	if afterStyle&wsExTransparent != 0 {
+		t.Fatalf("expected WS_EX_TRANSPARENT cleared after callback, got 0x%x", afterStyle)
+	}
+	if hudClickThrough.Load() != 0 {
+		t.Fatalf("expected click-through counter reset to 0, got %d", hudClickThrough.Load())
 	}
 }

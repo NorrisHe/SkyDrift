@@ -29,6 +29,7 @@ var (
 	pSetWindowDisplayAffinity  = uiUser32.NewProc("SetWindowDisplayAffinity")
 	pDefWindowProcW            = uiUser32.NewProc("DefWindowProcW")
 	pCallWindowProcW           = uiUser32.NewProc("CallWindowProcW")
+	pGetWindowLongPtrW         = uiUser32.NewProc("GetWindowLongPtrW")
 	pSetWindowLongPtrW         = uiUser32.NewProc("SetWindowLongPtrW")
 	pGetMessageW               = uiUser32.NewProc("GetMessageW")
 	pTranslateMessage          = uiUser32.NewProc("TranslateMessage")

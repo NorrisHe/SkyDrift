@@ -34,6 +34,7 @@ const (
 	wmEraseBkgnd    = 0x0014
 	wmMouseActivate = 0x0021
 	wmSetIcon       = 0x0080
+	wmNCHitTest     = 0x0084
 	wmNCLButtonDown = 0x00A1
 	wmSysCommand    = 0x0112
 	wmTimer         = 0x0113
@@ -45,17 +46,22 @@ const (
 	wmTrayCallback  = 0x8000 + 1
 	wmQuitApp       = 0x8000 + 2
 	scMinimize      = 0xF020
+	htTransparent   = ^uintptr(0) // -1
 	htCaption       = 2
 	maNoActivate    = 3
 	swHide          = 0
 	swShow          = 5
 	swShowNA        = 8
 	swRestore       = 9
-	swpNoActivate   = 0x0010
-	swpNoZOrder     = 0x0004
+	swpNoSize       = 0x0001
 	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+	gwlExStyle      = ^uintptr(19) // -20
 	wsPopup         = 0x80000000
 	wsExTopmost     = 0x00000008
+	wsExTransparent = 0x00000020
 	wsExToolWindow  = 0x00000080
 	wsExLayered     = 0x00080000
 	wsExNoActivate  = 0x08000000
@@ -604,9 +610,53 @@ type desktopApp struct {
 }
 
 var (
-	globalAppMu sync.Mutex
-	globalApp   *desktopApp
+	globalAppMu     sync.Mutex
+	globalApp       *desktopApp
+	hudClickThrough atomic.Int32
+	hudStyleMu      sync.Mutex
 )
+
+// withHUDClickThrough makes the floating HUD completely transparent to mouse
+// hit-testing and UI Automation ElementFromPoint during synthetic AI pointer
+// actions without hiding or flickering the overlay.
+func withHUDClickThrough(fn func() error) error {
+	globalAppMu.Lock()
+	var hwnd uintptr
+	if globalApp != nil {
+		hwnd = globalApp.hudHwnd
+	}
+	globalAppMu.Unlock()
+
+	if hwnd == 0 {
+		return fn()
+	}
+
+	hudStyleMu.Lock()
+	depth := hudClickThrough.Add(1)
+	var prevStyle uintptr
+	if depth == 1 {
+		prevStyle, _, _ = pGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		if prevStyle&wsExTransparent == 0 {
+			pSetWindowLongPtrW.Call(hwnd, gwlExStyle, prevStyle|wsExTransparent)
+			pSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+		}
+	}
+	hudStyleMu.Unlock()
+
+	defer func() {
+		hudStyleMu.Lock()
+		if hudClickThrough.Add(-1) == 0 {
+			cur, _, _ := pGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+			if cur&wsExTransparent != 0 {
+				pSetWindowLongPtrW.Call(hwnd, gwlExStyle, cur&^wsExTransparent)
+				pSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+			}
+		}
+		hudStyleMu.Unlock()
+	}()
+
+	return fn()
+}
 
 func (a *desktopApp) pushStateToWeb() {
 	if a.wv == nil || a.quitting.Load() {
@@ -859,6 +909,7 @@ func (a *desktopApp) setHUDVisible(show bool) {
 	if show {
 		pShowWindow.Call(a.hudHwnd, swShowNA)
 		a.renderHUD()
+		pSetWindowDisplayAffinity.Call(a.hudHwnd, wdaExcludeCap)
 	} else {
 		pShowWindow.Call(a.hudHwnd, swHide)
 	}
@@ -1217,6 +1268,10 @@ func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return r
 	}
 	switch msg {
+	case wmNCHitTest:
+		if hudClickThrough.Load() > 0 {
+			return htTransparent
+		}
 	case wmMouseActivate:
 		return maNoActivate
 	case wmEraseBkgnd:
@@ -1242,6 +1297,9 @@ func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		a.state.mu.Unlock()
 		return 0
 	case wmLButtonDown:
+		if hudClickThrough.Load() > 0 {
+			return 0
+		}
 		x := int32(int16(lParam & 0xFFFF))
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		switch hitTestBoxes(a.hudButtons, x, y) {
@@ -1391,6 +1449,8 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 		if cfg.ShowHUD {
 			pShowWindow.Call(hudHwnd, swShowNA)
 			app.renderHUD()
+			// Re-apply capture exclusion after initial layered surface commit.
+			pSetWindowDisplayAffinity.Call(hudHwnd, wdaExcludeCap)
 		}
 	}
 	pSetTimer.Call(app.mainHwnd, hudAnimTimerID, hudAnimTimerMs, 0)

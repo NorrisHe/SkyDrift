@@ -316,43 +316,47 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 		}
 		return nil
 	case "scroll":
-		w.Mouse_event(w.MOUSEEVENTF_WHEEL, 0, 0, int32(a.Number)*120, 0)
-		return nil
+		return withHUDClickThrough(func() error {
+			w.Mouse_event(w.MOUSEEVENTF_WHEEL, 0, 0, int32(a.Number)*120, 0)
+			return nil
+		})
 	case "click", "double", "right", "drag":
-		path := make([]image.Point, len(a.Points))
-		for i, p := range a.Points {
-			path[i] = physical(p, size, g.screen)
-			if i == 0 || i == len(path)-1 {
-				if err := u.inspect(g.win, &path[i]); err != nil {
-					return err
+		return withHUDClickThrough(func() error {
+			path := make([]image.Point, len(a.Points))
+			for i, p := range a.Points {
+				path[i] = physical(p, size, g.screen)
+				if i == 0 || i == len(path)-1 {
+					if err := u.inspect(g.win, &path[i]); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		if err := g.check(ctx); err != nil {
-			return err
-		}
-		first := path[0]
-		if ok, _ := w.SetCursorPos(int32(first.X), int32(first.Y)); ok == 0 {
-			return errors.New("pointer blocked")
-		}
-		g.point = first
-		down, up := w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP
-		if a.Tool == "right" {
-			down, up = w.MOUSEEVENTF_RIGHTDOWN, w.MOUSEEVENTF_RIGHTUP
-		}
-		count := 1
-		if a.Tool == "double" {
-			count++
-		}
-		for range count {
 			if err := g.check(ctx); err != nil {
 				return err
 			}
-			if err := g.stroke(ctx, path, down, up); err != nil {
-				return err
+			first := path[0]
+			if ok, _ := w.SetCursorPos(int32(first.X), int32(first.Y)); ok == 0 {
+				return errors.New("pointer blocked")
 			}
-		}
-		return nil
+			g.point = first
+			down, up := w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP
+			if a.Tool == "right" {
+				down, up = w.MOUSEEVENTF_RIGHTDOWN, w.MOUSEEVENTF_RIGHTUP
+			}
+			count := 1
+			if a.Tool == "double" {
+				count++
+			}
+			for range count {
+				if err := g.check(ctx); err != nil {
+					return err
+				}
+				if err := g.stroke(ctx, path, down, up); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	}
 	return invalid
 }
