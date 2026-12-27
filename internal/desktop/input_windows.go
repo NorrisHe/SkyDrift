@@ -168,6 +168,20 @@ func firstExisting(paths ...string) string {
 	return ""
 }
 
+// resolveSystemApp locates built-in Windows apps across both classic System32
+// and Windows 11 Microsoft Store App Execution Aliases (e.g. mspaint.exe).
+func resolveSystemApp(exeName string) string {
+	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	winApps := filepath.Join(os.Getenv("LocalAppData"), "Microsoft", "WindowsApps")
+	if p := firstExisting(filepath.Join(system, exeName), filepath.Join(winApps, exeName)); p != "" {
+		return p
+	}
+	if p, err := exec.LookPath(exeName); err == nil && filepath.IsAbs(p) {
+		return p
+	}
+	return ""
+}
+
 func launch(ctx context.Context, name string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	office := filepath.Join(os.Getenv("ProgramFiles"), "Microsoft Office", "root", "Office16")
@@ -188,7 +202,6 @@ func launch(ctx context.Context, name string) error {
 		filepath.Join(os.Getenv("LocalAppData"), "Programs", "Microsoft VS Code", "Code.exe"),
 		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft VS Code", "Code.exe"),
 	)
-	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
 	explorer := filepath.Join(os.Getenv("SystemRoot"), "explorer.exe")
 	browserArgs := []string{edge, "--new-window"}
 	if chrome != "" {
@@ -205,9 +218,9 @@ func launch(ctx context.Context, name string) error {
 		"vscode":     {vscode},
 		"code":       {vscode},
 		"explorer":   {explorer},
-		"paint":      {filepath.Join(system, "mspaint.exe")},
-		"calculator": {filepath.Join(system, "calc.exe")},
-		"notepad":    {filepath.Join(system, "notepad.exe")},
+		"paint":      {resolveSystemApp("mspaint.exe")},
+		"calculator": {resolveSystemApp("calc.exe")},
+		"notepad":    {resolveSystemApp("notepad.exe")},
 	}
 	args := choices[name]
 	if len(args) == 0 || !filepath.IsAbs(args[0]) {

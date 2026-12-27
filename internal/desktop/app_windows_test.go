@@ -201,3 +201,12 @@ func TestAnnotationOverlayStateAndStyle(t *testing.T) {
 		t.Fatalf("expected 0 annotations after clear, got %d", annotationCount())
 	}
 }
+
+func TestResolveSystemAppFindsPaintAndNotepad(t *testing.T) {
+	if p := resolveSystemApp("notepad.exe"); p == "" {
+		t.Fatal("expected resolveSystemApp to locate notepad.exe")
+	}
+	if p := resolveSystemApp("mspaint.exe"); p == "" {
+		t.Fatal("expected resolveSystemApp to locate mspaint.exe across System32 and WindowsApps")
+	}
+}

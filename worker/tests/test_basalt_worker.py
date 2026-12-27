@@ -21,6 +21,8 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         worker.warmed_frames.clear()
         worker.active_actions = 0
         worker.last_action_done = 0.0
+        worker.last_task_text = ""
+        worker.last_task_at = 0.0
         worker.last_warm = None
 
     def test_confirmation_detects_screen_changes(self):
@@ -351,3 +353,21 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_chat.await_count, 2)
         self.assertEqual(mock_chat.await_args_list[0].args[2], 160)
         self.assertGreaterEqual(mock_chat.await_args_list[1].args[2], 768)
+
+    async def test_intent_passes_recent_task_context(self):
+        worker.last_task_text = "打开浏览器。"
+        worker.last_task_at = worker.time.monotonic()
+        chat_mock = AsyncMock(return_value="TASK")
+        with patch.object(worker, "chat", chat_mock):
+            label = await worker.classify("第一个用户。", True)
+        self.assertEqual(label, "TASK")
+        sent = chat_mock.await_args.args[1]
+        self.assertIn('"recent_task": "打开浏览器。"', sent)
+        self.assertIn('"speech": "第一个用户。"', sent)
+
+        # Stale recent_task (>30s) is omitted.
+        worker.last_task_at = worker.time.monotonic() - 45.0
+        chat_mock.reset_mock()
+        with patch.object(worker, "chat", chat_mock):
+            await worker.classify("第一个用户。", False)
+        self.assertNotIn("recent_task", chat_mock.await_args.args[1])
