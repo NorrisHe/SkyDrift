@@ -65,7 +65,7 @@ an independent final ASR pass over the original PCM. This adds latency.
 A miss falls back to foreground generation. The
 client still validates actions before execution.
 
-Rebuild both Go binaries together. The legacy Omni worker remains in deploy/omni.py.
+Rebuild both Go binaries together.
 
 Start the gateway. Set the variables to the two trusted peers' Tailscale IPv4 addresses.
 
@@ -121,13 +121,6 @@ application. Stopping the client leaves previous actions in place. Nearby
 speech can trigger actions. Video shares the entire display until you close
 the session. Read [Desktop sessions](docs/SESSIONS.md) for storage, resume
 and JSONL controls.
-
-## Other commands
-
-`cmd/server` provides local event replay. `cmd/voice` provides the separate
-PCM-to-notes and Paint protocols. Its optional ASR and planner workers use
-`deploy/run-asr.sh` and `deploy/planner.py`. Set `OMNI_ROOT` to the SGLang-Omni
-installation and `ASR_MODEL` and `PLANNER_MODEL` to their model directories.
 
 ## Windows tests
 

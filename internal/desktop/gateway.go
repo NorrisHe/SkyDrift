@@ -71,7 +71,7 @@ func (n Network) Connect(ctx context.Context) (*media.Channel, error) {
 	if err := n.check(); err != nil {
 		return nil, err
 	}
-	link, err := transport.Dial("kcp", n.address(n.Peer))
+	link, err := transport.Dial(n.address(n.Peer))
 	if err != nil {
 		return nil, err
 	}

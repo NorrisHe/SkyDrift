@@ -1,32 +1,14 @@
-// Package protocol contains only versioned wire types. One connection carries one task.
+// Package protocol contains only versioned signaling wire types.
 package protocol
 
 type Kind string
 
-const (
-	Hello   Kind = "hello.v1"
-	Observe Kind = "observe"
-	Delta   Kind = "delta"
-	Action  Kind = "action"
-	Result  Kind = "result"
-	Done    Kind = "done"
-	Flush   Kind = "flush"
-	Freeze  Kind = "freeze"
-	Ack     Kind = "flushed"
-	Fault   Kind = "error"
-)
+const Hello Kind = "hello.v1"
 
-// PTS is measured in microseconds from the client's monotonic origin.
-// Seq identifies an observation and its single action in v1.
 type Event struct {
-	Kind                Kind
-	Epoch, Seq, Version uint64
-	PTS                 int64
-	Text                string
-}
-
-func SameObservation(a, b Event) bool {
-	return a.Epoch == b.Epoch && a.Seq == b.Seq && a.Version == b.Version && a.PTS == b.PTS
+	Kind  Kind
+	Epoch uint64
+	Text  string
 }
 
 type Link interface {

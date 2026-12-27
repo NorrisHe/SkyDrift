@@ -22,6 +22,19 @@ type Channel struct {
 
 func (c *Channel) Close() error { return c.pc.Close() }
 
+func sendLocalSDP(pc *webrtc.PeerConnection, d webrtc.SessionDescription, l p.Link, k p.Kind) error {
+	ready := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(d); err != nil {
+		return err
+	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		return errors.New("ICE gathering timeout")
+	}
+	return l.Send(p.Event{Kind: k, Text: pc.LocalDescription().SDP})
+}
+
 func OpenChannel(ctx context.Context, ip net.IP, link p.Link, client bool) (*Channel, error) {
 	var s webrtc.SettingEngine
 	s.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
@@ -95,8 +108,7 @@ func OpenChannel(ctx context.Context, ip net.IP, link p.Link, client bool) (*Cha
 	if err != nil {
 		return nil, err
 	}
-	peer := Peer{PeerConnection: pc}
-	if err = peer.local(desc, link, p.Kind("desktop."+desc.Type.String()), 0); err != nil {
+	if err = sendLocalSDP(pc, desc, link, p.Kind("desktop."+desc.Type.String())); err != nil {
 		return nil, err
 	}
 	if client {

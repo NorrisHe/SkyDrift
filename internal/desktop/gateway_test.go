@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtaci/kcp-go/v5"
+
 	"skydrift/transport"
 	"skydrift/transport/media"
 )
@@ -55,7 +57,7 @@ func TestWebRTC(t *testing.T) {
 
 func testChannel(t *testing.T, ctx context.Context, url string) *media.Channel {
 	t.Helper()
-	listener, err := transport.Listen("kcp", "127.0.0.1:0")
+	listener, err := kcp.ListenWithOptions("127.0.0.1:0", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +185,7 @@ func TestControlPoolReuseAndStaleRedial(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	listener, err := transport.Listen("kcp", "127.0.0.1:0")
+	listener, err := kcp.ListenWithOptions("127.0.0.1:0", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

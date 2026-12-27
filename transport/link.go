@@ -72,31 +72,8 @@ func (l *Link) Receive() (p.Event, error) {
 	return e, err
 }
 
-func Listen(mode, addr string) (net.Listener, error) {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return nil, errors.New("use loopback IP and port")
-	}
-	switch mode {
-	case "kcp":
-		return kcp.ListenWithOptions(addr, nil, 0, 0)
-	case "tcp":
-		return net.Listen("tcp", addr)
-	}
-	return nil, errors.New("unknown transport")
-}
-
-func Dial(mode, addr string) (*Link, error) {
-	var c net.Conn
-	var err error
-	switch mode {
-	case "kcp":
-		c, err = kcp.DialWithOptions(addr, nil, 0, 0)
-	case "tcp":
-		c, err = net.DialTimeout("tcp", addr, 5*time.Second)
-	default:
-		return nil, errors.New("unknown transport")
-	}
+func Dial(addr string) (*Link, error) {
+	c, err := kcp.DialWithOptions(addr, nil, 0, 0)
 	if err != nil {
 		return nil, err
 	}
