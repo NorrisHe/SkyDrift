@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -169,6 +170,7 @@ func defaultUIConfig(seed Options, mic, speak bool) UIConfig {
 	}
 	if p, err := uiConfigPath(); err == nil {
 		if raw, err := os.ReadFile(p); err == nil {
+			raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 			_ = json.Unmarshal(raw, &cfg)
 		}
 	}
