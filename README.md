@@ -116,11 +116,11 @@ For a continuous voice session, use an isolated desktop and headphones.
 .\bin\skydrift.exe @network --session work --live --video --microphone --speak
 ~~~
 
-Or launch the native Windows floating HUD (topmost, non-activating, excluded
-from screen capture) with live audio visualizer and expandable timing waterfall:
+Or double-click `skydrift.exe` (or run with `--ui`) to open the High-DPI native
+Windows control center, system tray icon, and topmost capture-excluded floating HUD:
 
 ~~~powershell
-.\bin\skydrift.exe @network --ui --video --microphone --speak
+.\bin\skydrift.exe
 ~~~
 
 Press Esc or move the pointer to interrupt input. Verify the outcome in the
