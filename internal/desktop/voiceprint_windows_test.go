@@ -1,8 +1,12 @@
 package desktop
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +88,24 @@ func TestEmbeddedCAMPPlusVoiceprintAndDiscrimination(t *testing.T) {
 		t.Fatalf("newVoiceprintVerifier failed: %v", err)
 	}
 
+	for _, ms := range []int{400, 800, 1200} {
+		size := ms * 32
+		for name, pcm := range map[string][]byte{"same": utt2, "music": music} {
+			start := time.Now()
+			var scores []float64
+			for end := size; end <= len(pcm); end += size {
+				_, score, err := v.verify(pcm[end-size : end])
+				if err != nil {
+					t.Fatal(err)
+				}
+				scores = append(scores, math.Round(score*1000)/1000)
+			}
+			if len(scores) == 0 {
+				t.Fatal("no windows")
+			}
+			t.Logf("%s %dms: %v mean inference %v", name, ms, scores, time.Since(start)/time.Duration(len(scores)))
+		}
+	}
 	t1 := time.Now()
 	sameOK, sameScore, err := v.verify(utt2)
 	verifyDur := time.Since(t1)
@@ -145,5 +167,145 @@ func TestVerificationErrorDiscardsUtterance(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("utterance not rejected")
+	}
+}
+
+func TestAdaptiveVoiceGate(t *testing.T) {
+	pcm := make([]byte, 180*320)
+	for _, tc := range []struct {
+		scores  []float64
+		release int
+	}{
+		{[]float64{0.7}, 40}, {[]float64{0.54, 0.62}, 80}, {[]float64{0.3, 0.54, 0.53}, 120}, {[]float64{0.3, 0.1, 0.2}, 0},
+	} {
+		var g voiceGate
+		calls := 0
+		verify := func(chunk []byte) (bool, float64, error) {
+			calls++
+			if len(chunk) != calls*40*320 {
+				t.Fatal("unexpected window", len(chunk))
+			}
+			score := tc.scores[calls-1]
+			return score >= 0.52, score, nil
+		}
+		for i := 1; i <= 40*len(tc.scores); i++ {
+			g.advance(pcm[:i*320], verify)
+			if i < 40*len(tc.scores) && g.released != 0 {
+				t.Fatal("early release")
+			}
+		}
+		if g.released != tc.release*320 || g.rejected != (tc.release == 0) {
+			t.Fatal(tc, g)
+		}
+	}
+	var g voiceGate
+	match := func([]byte) (bool, float64, error) { return true, .8, nil }
+	wrong := func([]byte) (bool, float64, error) { return false, .1, nil }
+	for i := 1; i <= 40; i++ {
+		g.advance(pcm[:i*320], match)
+	}
+	if !g.finish(pcm, match) {
+		t.Fatal("verified final blocked")
+	}
+	if g.finish(pcm, wrong) {
+		t.Fatal("ignored final mismatch")
+	}
+	tail := g
+	tail.advance(pcm[:41*320], wrong)
+	if tail.finish(pcm, func(b []byte) (bool, float64, error) { return len(b) == len(pcm), .8, nil }) {
+		t.Fatal("failed tail skipped")
+	}
+	for i := 41; i <= 160; i++ {
+		g.advance(pcm[:i*320], wrong)
+	}
+	if g.released != 40*320 || g.finish(pcm, match) {
+		t.Fatal("released changed speaker")
+	}
+}
+
+func TestVerifiedStreamDiscard(t *testing.T) {
+	// Exercise the real model and local transport without a microphone.
+	block := make([]byte, 320)
+	for i := range 160 {
+		binary.LittleEndian.PutUint16(block[2*i:], uint16(int16(5000*math.Sin(float64(i)*.17))))
+	}
+	segment := bytes.Repeat(block, 40)
+	emb, err := extractSpeakerEmbedding(segment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := getCAMPPlusSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &voiceprintVerifier{sess: sess, profile: &voiceprintProfile{Embedding: emb}, threshold: .9}
+	calls := make(chan Turn, 5)
+	ack := make(chan struct{})
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req Turn
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path == "/audio/discard" {
+			req.DiscardSpeech = true
+		}
+		calls <- req
+		if req.Partial {
+			select {
+			case <-ack:
+			case <-time.After(2 * time.Second):
+				t.Error("ack timeout")
+			}
+		}
+		json.NewEncoder(w).Encode("OK")
+	}))
+	defer worker.Close()
+	pool := newControlPool(Network{})
+	defer pool.close()
+	pool.put(testChannel(t, t.Context(), worker.URL))
+	rejected := make(chan message, 1)
+	s := session{ctx: t.Context(), opt: Options{control: pool}, blocks: make(chan []byte, 160), done: make(chan result, 1), emit: func(kind string, m message) {
+		if kind == "input_audio_buffer.rejected" {
+			rejected <- m
+		}
+	}}
+	go s.listen(v)
+	next := func() Turn {
+		select {
+		case req := <-calls:
+			return req
+		case <-time.After(4 * time.Second):
+			t.Fatal("no audio RPC")
+			return Turn{}
+		}
+	}
+	for range 40 {
+		s.blocks <- block
+	}
+	first := next()
+	if !first.Partial || first.Speech == "" || !bytes.Equal(first.PCM, segment) {
+		t.Fatal("unverified prefix")
+	}
+	v.mu.Lock()
+	v.sess = nil
+	v.mu.Unlock()
+	for range 40 {
+		s.blocks <- block
+	}
+	for range 72 {
+		s.blocks <- make([]byte, 320)
+	}
+	select {
+	case m := <-rejected:
+		if m["partial_sent"] != true || m["verification_error"] != true {
+			t.Fatal(m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing verification error")
+	}
+	close(ack)
+	last := next()
+	if !last.DiscardSpeech || last.Speech != first.Speech || len(last.PCM) != 0 {
+		t.Fatal("expected discard only")
 	}
 }

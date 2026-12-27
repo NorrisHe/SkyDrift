@@ -358,8 +358,10 @@ func (p *processor) block(mic, render []int16, speaking bool) ([]byte, bool) {
 }
 
 const (
-	micQuietBlocks  = 40 // 400 ms of silence before accepting a microphone turn
-	speculateBlocks = 8  // classify early, never execute before confirmation
+	speechStartVotes = 8
+	maxTurnBlocks    = 2800
+	micQuietBlocks   = 40 // 400 ms of silence before accepting a microphone turn
+	speculateBlocks  = 8  // classify early, never execute before confirmation
 )
 
 type detector struct {
@@ -394,7 +396,7 @@ func (d *detector) feed(data []byte, speech bool, quietBlocks int) (start bool, 
 		for v := d.votes; v != 0; v &= v - 1 {
 			count++
 		}
-		if count < 8 {
+		if count < speechStartVotes {
 			return false, nil, false
 		}
 		d.turn = d.pre
@@ -408,7 +410,7 @@ func (d *detector) feed(data []byte, speech bool, quietBlocks int) (start bool, 
 	} else {
 		d.quiet++
 	}
-	if d.quiet < quietBlocks && data != nil && len(d.turn) < 2800*320 {
+	if d.quiet < quietBlocks && data != nil && len(d.turn) < maxTurnBlocks*320 {
 		return false, nil, false
 	}
 	utterance = d.turn

@@ -284,7 +284,23 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 	var spec *specJob
 	var speech string
 	var offset int
-	var sending atomic.Bool
+	var gate voiceGate
+	var pending chan struct{}
+	var discarded bool
+	discardStream := func() {
+		if discarded || offset == 0 || s.opt.control == nil {
+			return
+		}
+		discarded = true
+		go func(id string, sent chan struct{}) {
+			if sent != nil {
+				<-sent
+			}
+			ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+			defer cancel()
+			_, _ = s.opt.control.ask(ctx, Turn{Speech: id, DiscardSpeech: true})
+		}(speech, pending)
+	}
 	hint := new(atomic.Int32)
 	var preview *atomic.Pointer[string]
 	var pin int64
@@ -350,6 +366,9 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 		}
 		start, pcm, discard := d.feed(clean, voice, endpointBlocks(quietBlocks, int(hint.Load())))
 		if start {
+			gate = voiceGate{voiced: speechStartVotes - 1}
+			discarded = false
+			pending = nil
 			speech, offset = rand.Text(), 0
 			hint = new(atomic.Int32)
 			cancelSpec()
@@ -373,22 +392,38 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 			}
 		}
 		if pcm == nil {
-			// Locked microphones must never stream partial PCM or speculative intents.
-			if verifier != nil {
+			if d.turn == nil {
 				continue
 			}
+			limit := len(d.turn)
+			if verifier != nil {
+				if voice {
+					gate.advance(d.turn, verifier.verify)
+				}
+				if gate.rejected {
+					discardStream()
+					continue
+				}
+				limit = gate.released
+			}
+			select {
+			case <-pending:
+				pending = nil
+			default:
+			}
 			// Bound in-flight audio. Final PCM repairs missing or late chunks.
-			if s.opt.control != nil && len(d.turn)-offset >= 8000 && d.quiet < speculateBlocks && sending.CompareAndSwap(false, true) {
-				chunk := Turn{Adaptive: s.mic, Speech: speech, Active: s.busy.Load(), Partial: true, Offset: offset, PCM: append([]byte(nil), d.turn[offset:]...)}
+			if s.opt.control != nil && limit-offset >= 8000 && d.quiet < speculateBlocks && pending == nil {
+				chunk := Turn{Adaptive: s.mic, Speech: speech, Active: s.busy.Load(), Partial: true, Offset: offset, PCM: append([]byte(nil), d.turn[offset:limit]...)}
 				if preview != nil {
 					if instruction := preview.Load(); instruction != nil && *instruction != "" {
 						chunk.Preview, chunk.PreviewStream, chunk.Pin = *instruction, s.opt.video.id, pin
 					}
 				}
 				target := hint
-				offset = len(d.turn)
-				go func() {
-					defer sending.Store(false)
+				offset = limit
+				pending = make(chan struct{})
+				go func(sent chan struct{}) {
+					defer close(sent)
 					ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 					defer cancel()
 					ack, err := s.opt.control.ask(ctx, chunk)
@@ -397,7 +432,11 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 					} else if ack == "OK" {
 						target.CompareAndSwap(-65, 0)
 					}
-				}()
+				}(pending)
+			}
+			// Partial ASR can draft actions, but only a verified final may commit intent.
+			if verifier != nil {
+				continue
 			}
 			if snap := d.speculate(speculateBlocks); snap != nil && s.opt.control != nil {
 				cancelSpec()
@@ -432,6 +471,7 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 			continue
 		}
 		if discard {
+			discardStream()
 			cancelSpec()
 			if s.opt.video != nil {
 				s.opt.video.clearSpeechPin()
@@ -444,20 +484,22 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 		vpChecked := false
 		if verifier != nil {
 			vpChecked = true
-			started := time.Now()
-			ok, score, verr := verifier.verify(pcm)
-			elapsed := float64(time.Since(started).Microseconds()) / 1000
-			vpScore = math.Round(score*1000) / 1000
-			if verr != nil || !ok {
+			ok := gate.finish(pcm, verifier.verify)
+			vpScore = math.Round(gate.score*1000) / 1000
+			if !ok {
+				discardStream()
 				cancelSpec()
 				if s.opt.video != nil {
 					s.opt.video.clearSpeechPin()
 				}
 				s.frozen.Store(false)
 				s.emit("input_audio_buffer.rejected", message{
-					"reason": "voiceprint", "verification_error": verr != nil, "verification_ms": elapsed,
-					"score":     vpScore,
-					"threshold": verifier.threshold,
+					"reason":             "voiceprint",
+					"verification_error": gate.err != nil,
+					"verification_ms":    float64(gate.elapsed.Microseconds()) / 1000,
+					"partial_sent":       offset > 0,
+					"score":              vpScore,
+					"threshold":          verifier.threshold,
 				})
 				continue
 			}
@@ -467,10 +509,14 @@ func (s *session) listen(verifier *voiceprintVerifier) {
 		s.emit("input_audio_buffer.speech_stopped", message{"duration_ms": len(pcm) / 32, "vad_ms": vadTarget})
 		id := version.Load()
 		sid := speech
+		sent := pending
 		readySpec := spec
 		spec = nil
 		go func(vpChecked bool, vpScore float64) {
 			var res voiceResult
+			if vpChecked && sent != nil {
+				<-sent
+			}
 			if readySpec != nil {
 				select {
 				case res = <-readySpec.ch:

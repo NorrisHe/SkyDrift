@@ -24,7 +24,7 @@ const (
 	defaultVPThresh  = 0.52
 	minEnrollBytes   = 16000 * 2 // >= 1.0 s of 16 kHz mono PCM16LE
 	minVerifyBytes   = 6400 * 2  // >= 0.4 s
-	maxVerifySeconds = 8
+	maxVerifySeconds = maxTurnBlocks / 100
 )
 
 var (
@@ -315,6 +315,67 @@ func newVoiceprintVerifier(threshold float64) (*voiceprintVerifier, error) {
 		threshold = defaultVPThresh
 	}
 	return &voiceprintVerifier{sess: sess, profile: prof, threshold: threshold}, nil
+}
+
+// Each release covers only the PCM checked since the last release. Count
+// voiced 10 ms blocks so the detector's silence pre-roll cannot open the gate.
+type voiceGate struct {
+	released, voiced, lastVoice int
+	rejected                    bool
+	score                       float64
+	err                         error
+	elapsed                     time.Duration
+}
+
+func (g *voiceGate) check(pcm []byte, verify func([]byte) (bool, float64, error)) bool {
+	started := time.Now()
+	ok, score, err := verify(pcm)
+	g.elapsed += time.Since(started)
+	g.score, g.err = score, err
+	return ok && err == nil
+}
+
+func (g *voiceGate) advance(pcm []byte, verify func([]byte) (bool, float64, error)) {
+	if g.rejected {
+		return
+	}
+	g.lastVoice = len(pcm)
+	g.voiced++
+	if g.voiced%40 != 0 {
+		return
+	}
+	// Short windows need stronger evidence. Never relax the enrolled threshold.
+	floor := 0.0
+	switch g.voiced {
+	case 40:
+		floor = 0.60
+	case 80:
+		floor = 0.56
+	}
+	if g.check(pcm[g.released:], verify) && g.score >= floor {
+		g.released = len(pcm)
+		g.voiced = 0
+	} else if g.err != nil || g.voiced >= 120 {
+		g.rejected = true
+	}
+}
+
+func (g *voiceGate) finish(pcm []byte, verify func([]byte) (bool, float64, error)) bool {
+	if g.rejected {
+		return false
+	}
+	if g.released > 0 && g.voiced > 0 {
+		// Give short tails up to 800 ms of context, excluding trailing VAD silence.
+		end := g.lastVoice
+		start := g.released
+		if g.voiced < 40 {
+			start = min(start, max(0, end-800*32))
+		}
+		if !g.check(pcm[start:end], verify) {
+			return false
+		}
+	}
+	return g.check(pcm, verify)
 }
 
 // verify returns (match, similarityScore, error).

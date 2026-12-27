@@ -485,10 +485,15 @@ func (s *uiState) applyEvent(m map[string]any) {
 		s.phase = "IDLE"
 		s.accentColor = colRGB(245, 166, 35)
 		ms := numField(m, "verification_ms")
-		s.statusText = fmt.Sprintf("声纹未通过 (%.2f < %.2f)，本句音频未上传", score, thresh)
+		s.statusText = fmt.Sprintf("声纹未通过 (%.2f < %.2f)", score, thresh)
 		if m["verification_error"] == true {
 			s.phase = "ERROR"
-			s.statusText = "声纹校验异常，本句音频未上传"
+			s.statusText = "声纹校验异常"
+		}
+		if m["partial_sent"] == true {
+			s.statusText += "，已尝试上传通过校验的片段，本句不执行"
+		} else {
+			s.statusText += "，本句音频未上传"
 		}
 		s.pushBarLocked(wfRowJSON{
 			Kind:       "rejected",
