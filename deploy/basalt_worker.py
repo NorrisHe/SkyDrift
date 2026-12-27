@@ -336,24 +336,37 @@ async def transcript(a, commit=False):
             if commit and s.context:
                 s.predict(text, final=True)
                 if s.draft and s.draft[0][-1] == draft_text(text):
-                    if len(drafts) >= 8:
-                        drafts.pop(next(iter(drafts)))
-                    drafts[key] = s.draft
+                    put_bounded(drafts, key, s.draft, 8)
                     asyncio.get_running_loop().call_later(
-                        8, expire_draft, key, s.draft[1]
+                        8, expire_entry, drafts, key, s.draft[1]
                     )
     finally:
         await s.close()
-    if len(transcripts) >= 32:
-        transcripts.pop(next(iter(transcripts)))
-    transcripts[key] = (time.monotonic() + 300, text)
+    put_bounded(transcripts, key, (time.monotonic() + 300, text), 32)
     return text
 
 
-def expire_draft(key, task):
-    if key in drafts and drafts[key][1] is task:
-        drafts.pop(key)
+def put_bounded(store, key, value, limit):
+    if key not in store and len(store) >= limit:
+        store.pop(next(iter(store)))
+    store[key] = value
+
+
+def expire_entry(store, key, task):
+    if key in store and store[key][1] is task:
+        store.pop(key)
         task.cancel()
+
+
+async def await_speculative(task, label, **meta):
+    try:
+        ready = task.done()
+        result = await asyncio.shield(task)
+        details = " ".join(f"{k}={v}" for k, v in meta.items())
+        log.info("%s hit %sready=%s", label, (details + " ") if details else "", ready)
+        return result
+    except (httpx.HTTPError, HTTPException, ValueError, KeyError, IndexError):
+        return None
 
 
 async def chat(system, content, limit):
@@ -443,9 +456,7 @@ async def warm(a: Video):
     global last_warm
     image = await asyncio.to_thread(picture, a)
     key = image_digest(image)
-    if a.stream_id not in frames and len(frames) >= 4:
-        frames.pop(next(iter(frames)))
-    frames[a.stream_id] = (a.stamp, key, image)
+    put_bounded(frames, a.stream_id, (a.stamp, key, image), 4)
     if warm_lock.locked():
         return {"busy": True}
     async with warm_lock:
@@ -481,12 +492,6 @@ ARITY = {
 }
 
 
-def expire_step(key, task):
-    if key in steps and steps[key][1] is task:
-        steps.pop(key)
-        task.cancel()
-
-
 async def pipeline(a, text, image):
     # Never publish a speculative action to the early caller. The second
     # request supplies a newly captured frame and a fresh UI snapshot.
@@ -499,19 +504,15 @@ async def pipeline(a, text, image):
         task = asyncio.create_task(generate(a.instruction, text, image))
         task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
         steps[key] = (signature, task, a.stamp)
-        asyncio.get_running_loop().call_later(4, expire_step, key, task)
+        asyncio.get_running_loop().call_later(4, expire_entry, steps, key, task)
         return "QUEUED"
     candidate = steps.pop(key, None)
     if candidate:
         expected, task, stamp = candidate
         if signature == expected and a.stamp > stamp and not task.cancelled():
-            try:
-                ready = task.done()
-                result = await asyncio.shield(task)
-                log.info("pipeline hit ready=%s", ready)
+            result = await await_speculative(task, "pipeline")
+            if result is not None:
                 return result
-            except (httpx.HTTPError, HTTPException, ValueError, KeyError, IndexError):
-                pass
         else:
             task.cancel()
     log.info("pipeline miss")
@@ -533,19 +534,9 @@ async def action(a):
                 key == (a.stream_id, a.stamp, digest, a.instruction, draft_text(text))
                 and not task.cancelled()
             ):
-                try:
-                    ready = task.done()
-                    result = await asyncio.shield(task)
-                    log.info("listen-ahead hit source=%s ready=%s", source, ready)
+                result = await await_speculative(task, "listen-ahead", source=source)
+                if result is not None:
                     return result
-                except (
-                    httpx.HTTPError,
-                    HTTPException,
-                    ValueError,
-                    KeyError,
-                    IndexError,
-                ):
-                    pass
     return await generate(a.instruction, text, image)
 
 

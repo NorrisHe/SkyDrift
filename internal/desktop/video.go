@@ -72,11 +72,6 @@ func (v *videoWindow) push(t Turn) ([][]byte, int64, error) {
 	return append([][]byte(nil), v.units...), v.second, nil
 }
 
-func (v *videoWindow) recent(after int64) ([][]byte, error) {
-	units, _, _, err := v.recentWait(after)
-	return units, err
-}
-
 func (v *videoWindow) recentWait(after int64) ([][]byte, int64, <-chan struct{}, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

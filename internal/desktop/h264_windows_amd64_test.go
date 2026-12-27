@@ -95,7 +95,7 @@ func TestNativeH264(t *testing.T) {
 	if !ok {
 		t.Fatal("stream missing")
 	}
-	if _, err = entry.(*videoWindow).recent(int64(count - 1)); err == nil {
+	if _, _, _, err = entry.(*videoWindow).recentWait(int64(count - 1)); err == nil {
 		t.Fatal("accepted stale pair")
 	}
 }

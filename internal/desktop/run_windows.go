@@ -222,13 +222,11 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		if o.Video {
 			turn.Stream = o.video.id
 			if i == 0 {
+				turn.After = max(1, o.video.now()-int64(350*time.Millisecond))
 				// If every spatial block between speech_started and now has SSIM >= 0.99,
 				// reuse the pre-encoded ViT + Vision-KV from speech start directly.
 				if stamp, ok := o.video.reusableSpeechStartStamp(); ok && stamp > 0 {
 					turn.Pin = stamp
-					turn.After = max(1, o.video.now()-int64(350*time.Millisecond))
-				} else {
-					turn.After = max(1, o.video.now()-int64(350*time.Millisecond))
 				}
 				o.video.clearSpeechPin()
 			} else {

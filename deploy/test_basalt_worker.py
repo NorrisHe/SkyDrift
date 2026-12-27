@@ -55,7 +55,7 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
                 updates = {"ahead": False, "stamp": 11}
                 if change == "expired":
                     key = (a.stream_id, a.step_id)
-                    worker.expire_step(key, worker.steps[key][1])
+                    worker.expire_entry(worker.steps, key, worker.steps[key][1])
                 if change in ("stamp", "pcm", "instruction"):
                     updates[change] = {
                         "stamp": 10,

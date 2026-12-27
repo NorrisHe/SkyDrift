@@ -214,8 +214,6 @@ def block_ssim_40(
 
 def trim_trailing_silence(pcm_bytes: bytes, thresh: int = 180) -> bytes:
     """Trim trailing silent 10 ms blocks so t=0 is the true end of the last spoken word."""
-    import numpy as np
-
     samples = np.frombuffer(pcm_bytes, dtype="<i2")
     n_blocks = len(samples) // 160
     last_voiced = n_blocks - 1
@@ -238,11 +236,9 @@ class Bridge:
         self.p.stdin.close()
         await self.p.wait()
 
-    async def post(self, url, json, **kw):
-        import json as js
-
+    async def post(self, url, payload):
         self.p.stdin.write(
-            js.dumps({"Path": url.split("/")[-1], "Turn": json}).encode() + b"\n"
+            json.dumps({"Path": url.split("/")[-1], "Turn": payload}).encode() + b"\n"
         )
         await self.p.stdin.drain()
         result = await asyncio.wait_for(self.p.stdout.readline(), 45)
@@ -280,7 +276,7 @@ async def run(b, browser, root, name):
     start = clock()
 
     async def rpc(path, **kw):
-        return (await b.post("/" + path, json=kw)).json()
+        return (await b.post("/" + path, kw)).json()
 
     async def inst():
         controls = await control_snapshot(p, 35)
