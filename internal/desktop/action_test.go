@@ -97,3 +97,34 @@ func TestAnnotateAndClearActions(t *testing.T) {
 		}
 	}
 }
+
+func TestDrawBatchAction(t *testing.T) {
+	a, err := parse(`["draw",[[[400,400],[450,350],[500,400]],[[500,400],[500,600]]]]`)
+	if err != nil || a.Tool != "draw" || len(a.Strokes) != 2 || len(a.Strokes[0]) != 3 || len(a.Strokes[1]) != 2 {
+		t.Fatalf("batch draw parse failed: %+v %v", a, err)
+	}
+	// Single polyline shorthand and object wrapper.
+	b, err := parse(`["draw",[[300,300],[350,350],[400,300]]]`)
+	if err != nil || b.Tool != "draw" || len(b.Strokes) != 1 || len(b.Strokes[0]) != 3 {
+		t.Fatalf("single-stroke draw parse failed: %+v %v", b, err)
+	}
+	c, err := parse(`{"action":"draw","strokes":[[[200,200],[250,250]]]}`)
+	if err != nil || c.Tool != "draw" || len(c.Strokes) != 1 {
+		t.Fatalf("object draw parse failed: %+v %v", c, err)
+	}
+	for _, bad := range []string{
+		`["draw",[]]`,
+		`["draw",[[[100,100]]]]`,
+		`["draw",[[[100,100],[1200,200]]]]`,
+	} {
+		if _, err := parse(bad); err == nil {
+			t.Fatalf("expected error for %s", bad)
+		}
+	}
+	// Verify Catmull-Rom smoothing densifies curves and preserves endpoints.
+	rawPts := []image.Point{{100, 100}, {150, 50}, {200, 100}, {150, 150}, {100, 100}}
+	sm := smoothStroke(rawPts)
+	if len(sm) <= len(rawPts) || sm[0] != rawPts[0] {
+		t.Fatalf("unexpected smoothed stroke: len=%d first=%v", len(sm), sm[0])
+	}
+}

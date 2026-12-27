@@ -25,7 +25,7 @@ To open or start an application (browser, chrome, edge, firefox, notepad, calcul
 ["remember","fact"], ["wait",seconds], ["done"]
 Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["done"] without acting. Verify the requested outcome before ["done"].
 `
-const pointerPrompt = `Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x,y],[x,y]]], ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
+const pointerPrompt = `Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x1,y1],[x2,y2],...]] (smooth polyline up to 100 pts), ["draw",[[[x1,y1],[x2,y2],...],...]] (batch up to 24 smooth brush strokes in a drawing app), ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 `
 
 type adaptivePipe struct {
@@ -426,13 +426,34 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}
 		if len(action.Points) > 0 && action.Tool != "annotate" {
 			g.point = physical(action.Points[len(action.Points)-1], size, g.screen)
+		} else if len(action.Strokes) > 0 {
+			lastStroke := action.Strokes[len(action.Strokes)-1]
+			if len(lastStroke) > 0 {
+				g.point = physical(lastStroke[len(lastStroke)-1], size, g.screen)
+			}
 		}
 		lastActionAt = time.Now()
 		raw = strings.TrimSpace(raw)
-		state.History = append(state.History, raw)
+		histEntry := raw
+		if action.Tool == "draw" && len(action.Strokes) > 0 {
+			totalPts := 0
+			minX, minY, maxX, maxY := 1000, 1000, 0, 0
+			for _, st := range action.Strokes {
+				totalPts += len(st)
+				for _, p := range st {
+					minX, minY = min(minX, p.X), min(minY, p.Y)
+					maxX, maxY = max(maxX, p.X), max(maxY, p.Y)
+				}
+			}
+			histEntry = fmt.Sprintf(`["draw","%d strokes (%d pts) bbox=(%d,%d)-(%d,%d)"]`, len(action.Strokes), totalPts, minX, minY, maxX, maxY)
+		}
+		state.History = append(state.History, histEntry)
 		state.History = state.History[max(0, len(state.History)-8):]
 		if action.Tool != "remember" && action.Tool != "annotate" && action.Tool != "clear" {
 			deadline := lastActionAt.Add(120 * time.Millisecond)
+			if action.Tool == "draw" {
+				deadline = lastActionAt.Add(160 * time.Millisecond)
+			}
 			if action.Tool == "launch" {
 				after = 0
 			} else if o.Video && i+1 < o.Steps {
@@ -444,7 +465,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				case o.video.burst <- struct{}{}:
 				default:
 				}
-				if o.control != nil && pipe.shouldSpeculate(time.Now()) {
+				if action.Tool != "draw" && action.Tool != "drag" && o.control != nil && pipe.shouldSpeculate(time.Now()) {
 					if err = waitUntil(ctx, lastActionAt.Add(40*time.Millisecond)); err != nil {
 						return "", err
 					}

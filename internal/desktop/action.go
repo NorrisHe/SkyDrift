@@ -23,11 +23,12 @@ type Action struct {
 	Text     string
 	Number   float64
 	Points   []image.Point
+	Strokes  [][]image.Point
 	Annotate *Annotation
 }
 
 var invalid = errors.New("invalid desktop action")
-var fields = map[string][]string{"click": {"x", "y"}, "double": {"x", "y"}, "right": {"x", "y"}, "drag": {"path"}, "launch": {"app"}, "key": {"key"}, "type": {"text"}, "remember": {"text"}, "scroll": {"notches"}, "wait": {"seconds"}, "annotate": {"spec"}, "clear": {}, "done": {}}
+var fields = map[string][]string{"click": {"x", "y"}, "double": {"x", "y"}, "right": {"x", "y"}, "drag": {"path"}, "draw": {"strokes"}, "launch": {"app"}, "key": {"key"}, "type": {"text"}, "remember": {"text"}, "scroll": {"notches"}, "wait": {"seconds"}, "annotate": {"spec"}, "clear": {}, "done": {}}
 
 func unpack(v any) []any {
 	switch a := v.(type) {
@@ -67,7 +68,7 @@ func unpack(v any) []any {
 			for _, k := range keys {
 				val := a[k]
 				if val == nil {
-					for _, alias := range map[string][]string{"app": {"name"}, "path": {"points", "coords"}, "notches": {"amount", "delta", "value"}}[k] {
+					for _, alias := range map[string][]string{"app": {"name"}, "path": {"points", "coords"}, "strokes": {"paths", "lines", "points"}, "notches": {"amount", "delta", "value"}}[k] {
 						if x := a[alias]; x != nil {
 							val = x
 							break
@@ -97,7 +98,7 @@ func unpack(v any) []any {
 					return []any{k}
 				}
 			}
-			if list, ok := value.([]any); ok && k != "drag" {
+			if list, ok := value.([]any); ok && k != "drag" && k != "draw" {
 				return append([]any{k}, list...)
 			}
 			return []any{k, value}
@@ -131,6 +132,38 @@ func parse(raw string) (Action, error) {
 		return a, nil
 	case "annotate":
 		return parseAnnotate(args[0])
+	case "draw":
+		rawList, ok := args[0].([]any)
+		if !ok || len(rawList) == 0 {
+			return a, invalid
+		}
+		// Allow shorthand single polyline [[x1,y1],[x2,y2],...] by wrapping as one stroke.
+		if _, singlePt := parsePointPair(rawList[0]); singlePt {
+			rawList = []any{rawList}
+		}
+		if len(rawList) > 24 {
+			return a, invalid
+		}
+		totalPts := 0
+		for _, item := range rawList {
+			ptsRaw, ok := item.([]any)
+			if !ok || len(ptsRaw) < 2 || len(ptsRaw) > 100 {
+				return a, invalid
+			}
+			stroke := make([]image.Point, 0, len(ptsRaw))
+			for _, ptItem := range ptsRaw {
+				pt, ok := parsePointPair(ptItem)
+				if !ok {
+					return a, invalid
+				}
+				stroke = append(stroke, pt)
+			}
+			totalPts += len(stroke)
+			if totalPts > 500 {
+				return a, invalid
+			}
+			a.Strokes = append(a.Strokes, stroke)
+		}
 	case "click", "double", "right", "drag":
 		path := []any{args}
 		if tool == "drag" {

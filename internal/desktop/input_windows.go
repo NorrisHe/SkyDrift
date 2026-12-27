@@ -251,7 +251,7 @@ func launch(ctx context.Context, name string) error {
 		return err
 	}
 	go cmd.Wait()
-	deadline := time.Now().Add(2500 * time.Millisecond)
+	deadline := time.Now().Add(4500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
@@ -263,7 +263,7 @@ func launch(ctx context.Context, name string) error {
 			if strings.Contains(cur.Title, doc) || strings.Contains(cur.Title, "Notepad") || strings.Contains(cur.Title, "记事本") {
 				return nil
 			}
-		} else if cur.Handle != 0 && cur.Handle != prev.Handle {
+		} else if cur.Handle != 0 && cur.Handle != prev.Handle && strings.TrimSpace(cur.Title) != "" {
 			return nil
 		}
 	}
@@ -277,7 +277,7 @@ func launch(ctx context.Context, name string) error {
 }
 
 func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, keyboard bool, sent *int) error {
-	if keyboard && a.Tool != "annotate" && (len(a.Points) > 0 || a.Tool == "scroll") {
+	if keyboard && a.Tool != "annotate" && (len(a.Points) > 0 || len(a.Strokes) > 0 || a.Tool == "scroll") {
 		return errors.New("pointer disabled")
 	}
 	if err := g.check(ctx); err != nil {
@@ -340,6 +340,46 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 			w.Mouse_event(w.MOUSEEVENTF_WHEEL, 0, 0, int32(a.Number)*120, 0)
 			return nil
 		})
+	case "draw":
+		return withHUDClickThrough(func() error {
+			physStrokes := make([][]image.Point, len(a.Strokes))
+			for si, st := range a.Strokes {
+				ps := make([]image.Point, len(st))
+				for i, p := range st {
+					ps[i] = physical(p, size, g.screen)
+				}
+				physStrokes[si] = ps
+			}
+			if len(physStrokes) == 0 || len(physStrokes[0]) < 2 {
+				return invalid
+			}
+			if err := u.inspect(g.win, &physStrokes[0][0]); err != nil {
+				return err
+			}
+			for si, path := range physStrokes {
+				if err := g.check(ctx); err != nil {
+					return err
+				}
+				smooth := smoothStroke(path)
+				first := smooth[0]
+				if ok, _ := w.SetCursorPos(int32(first.X), int32(first.Y)); ok == 0 {
+					return errors.New("pointer blocked")
+				}
+				g.point = first
+				time.Sleep(10 * time.Millisecond)
+				if err := g.stroke(ctx, smooth, w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP); err != nil {
+					return err
+				}
+				if cur := foreground(); cur.Handle != 0 {
+					g.win = cur
+				}
+				g.point = smooth[len(smooth)-1]
+				if si+1 < len(physStrokes) {
+					time.Sleep(18 * time.Millisecond)
+				}
+			}
+			return nil
+		})
 	case "click", "double", "right", "drag":
 		return withHUDClickThrough(func() error {
 			path := make([]image.Point, len(a.Points))
@@ -383,23 +423,107 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 
 func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_EVENT_FLAGS) error {
 	w.Mouse_event(down, 0, 0, 0, 0)
-	defer w.Mouse_event(up, 0, 0, 0, 0)
+	defer func() {
+		if len(path) > 1 {
+			time.Sleep(8 * time.Millisecond)
+		}
+		w.Mouse_event(up, 0, 0, 0, 0)
+	}()
+	// Clicking an unfocused canvas (e.g. freshly launched Paint) activates it on mouse-down.
+	// Capture the resulting active window once so our own mouse-down does not self-abort.
+	strokeWin := g.win
+	if len(path) > 1 {
+		time.Sleep(15 * time.Millisecond)
+		if cur := foreground(); cur.Handle != 0 {
+			strokeWin = cur
+		}
+	}
+	stepPx := 5
+	delay := 4 * time.Millisecond
+	if len(path) > 2 {
+		stepPx = 8
+		delay = 2 * time.Millisecond
+	}
 	last := path[0]
 	for i, to := range path[1:] {
 		from := path[i]
 		delta := to.Sub(from)
-		steps := max(delta.X, -delta.X, delta.Y, -delta.Y)/5 + 1
+		steps := max(delta.X, -delta.X, delta.Y, -delta.Y)/stepPx + 1
 		for j := 1; j <= steps; j++ {
 			cur := foreground()
-			if ctx.Err() != nil || g.freeze != nil && g.freeze.Load() || cursor() != last || cur.Handle != g.win.Handle || cur.PID != g.win.PID || w.GetAsyncKeyState(27)&-32767 != 0 || bounds() != g.screen {
-				return errors.New("drag interrupted")
+			switch {
+			case ctx.Err() != nil:
+				return errors.New("drag interrupted: canceled")
+			case g.freeze != nil && g.freeze.Load():
+				return errors.New("drag interrupted: paused")
+			case cursorMoved(cursor(), last):
+				return errors.New("drag interrupted: cursor moved")
+			case cur.Handle != strokeWin.Handle || cur.PID != strokeWin.PID:
+				return errors.New("drag interrupted: foreground changed")
+			case w.GetAsyncKeyState(27)&-32767 != 0:
+				return errors.New("drag interrupted: Escape pressed")
+			case bounds() != g.screen:
+				return errors.New("drag interrupted: display changed")
 			}
 			last = from.Add(delta.Mul(j).Div(steps))
 			if ok, _ := w.SetCursorPos(int32(last.X), int32(last.Y)); ok == 0 {
 				return errors.New("drag failed")
 			}
-			time.Sleep(4 * time.Millisecond)
+			time.Sleep(delay)
 		}
 	}
 	return nil
+}
+
+// smoothStroke densifies multi-point drawing polylines with Catmull-Rom
+// interpolation so coarse VLM control points render as smooth organic curves.
+func smoothStroke(pts []image.Point) []image.Point {
+	n := len(pts)
+	if n < 3 {
+		return pts
+	}
+	dx, dy := pts[0].X-pts[n-1].X, pts[0].Y-pts[n-1].Y
+	closed := dx*dx+dy*dy <= 16
+	at := func(i int) image.Point {
+		if closed {
+			m := n - 1
+			if m <= 0 {
+				return pts[0]
+			}
+			return pts[((i%m)+m)%m]
+		}
+		if i < 0 {
+			return pts[0]
+		}
+		if i >= n {
+			return pts[n-1]
+		}
+		return pts[i]
+	}
+	const subs = 4
+	out := make([]image.Point, 0, (n-1)*subs+1)
+	out = append(out, pts[0])
+	for i := 0; i < n-1; i++ {
+		p0, p1, p2, p3 := at(i-1), at(i), at(i+1), at(i+2)
+		for s := 1; s <= subs; s++ {
+			t := float64(s) / float64(subs)
+			t2 := t * t
+			t3 := t2 * t
+			interp := func(a, b, c, d int) int {
+				v := 0.5 * (2*float64(b) +
+					(-float64(a)+float64(c))*t +
+					(2*float64(a)-5*float64(b)+4*float64(c)-float64(d))*t2 +
+					(-float64(a)+3*float64(b)-3*float64(c)+float64(d))*t3)
+				if v >= 0 {
+					return int(v + 0.5)
+				}
+				return int(v - 0.5)
+			}
+			pt := image.Pt(interp(p0.X, p1.X, p2.X, p3.X), interp(p0.Y, p1.Y, p2.Y, p3.Y))
+			if pt != out[len(out)-1] {
+				out = append(out, pt)
+			}
+		}
+	}
+	return out
 }

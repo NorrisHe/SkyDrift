@@ -397,5 +397,41 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             worker.normalize_action('{"action":"click","x":18,"y":52}'),
             '["click",18,52]',
         )
+        self.assertEqual(
+            worker.normalize_action('["draw",[[300,400],[350,450]]]'),
+            '["draw",[[[300,400],[350,450]]]]',
+        )
+        self.assertEqual(
+            worker.normalize_action(
+                '{"action":"draw","strokes":[[[400,400],[450,350],[500,400]]]}'
+            ),
+            '["draw",[[[400,400],[450,350],[500,400]]]]',
+        )
+        self.assertEqual(
+            worker.normalize_action('[{"draw":[[[400,400],[450,350],[500,400]]]}]'),
+            '["draw",[[[400,400],[450,350],[500,400]]]]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["draw":[[[400,400],[450,350],[500,400]]]]'),
+            '["draw",[[[400,400],[450,350],[500,400]]]]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["draw":[[[400,400],[450,350],[500,400]]]}'),
+            '["draw",[[[400,400],[450,350],[500,400]]]]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["click",[130,550]]'),
+            '["click",130,550]',
+        )
         self.assertIsNone(worker.normalize_action('["unknown", 1]'))
         self.assertIsNone(worker.normalize_action("not json"))
+
+    def test_drawing_task_uses_canvas_budget_and_planning(self):
+        paint_inst = "Foreground window: 无标题 - 画图\nPointer tools..."
+        self.assertEqual(
+            worker.choose_thinking(paint_inst, "画一朵花"), ("draw", False, 1800)
+        )
+        self.assertEqual(
+            worker.choose_thinking("Foreground window: Desktop", "画一朵花"),
+            ("draw", False, 1800),
+        )
