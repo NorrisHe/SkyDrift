@@ -325,9 +325,29 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
     async def test_generate_accepts_annotate_and_clear_actions(self):
         img = {"image_url": {"url": "img"}}
         ann = '["annotate",{"shape":"circle","points":[[500,400]],"label":"点这里"}]'
-        with patch.object(worker, "chat_with_usage", AsyncMock(return_value=(ann, 0))):
+        with patch.object(
+            worker, "chat_with_usage", AsyncMock(return_value=(ann, 0, "stop"))
+        ):
             self.assertEqual(await worker.generate("ui", "圈出这里", img), ann)
         with patch.object(
-            worker, "chat_with_usage", AsyncMock(return_value=('["clear"]', 0))
+            worker, "chat_with_usage", AsyncMock(return_value=('["clear"]', 0, "stop"))
         ):
             self.assertEqual(await worker.generate("ui", "清除标注", img), '["clear"]')
+
+    async def test_long_text_budget_and_truncation_retry(self):
+        self.assertEqual(
+            worker.choose_thinking("ui", "打开记事本写一篇500字的作文"),
+            ("fast", False, 800),
+        )
+        img = {"image_url": {"url": "img"}}
+        truncated = '["type","从前有一个叫小明的小男孩'
+        complete = '["type","从前有一个叫小明的小男孩，他住在山脚下。"]'
+        mock_chat = AsyncMock(
+            side_effect=[(truncated, 0, "length"), (complete, 0, "stop")]
+        )
+        with patch.object(worker, "chat_with_usage", mock_chat):
+            got = await worker.generate("ui", "帮我改一下", img)
+        self.assertEqual(got, complete)
+        self.assertEqual(mock_chat.await_count, 2)
+        self.assertEqual(mock_chat.await_args_list[0].args[2], 160)
+        self.assertGreaterEqual(mock_chat.await_args_list[1].args[2], 768)

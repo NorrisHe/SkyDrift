@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desktop</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 800px; overflow: hidden; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; background: linear-gradient(135deg, #10203a 0%, #1d3b66 100%); color: #111827; }
+  #desktop { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 16px; color: #e5e7eb; }
+  #openBtn { padding: 14px 28px; font-size: 18px; border-radius: 10px; border: 1px solid #60a5fa; background: #1e3a8a; color: #fff; cursor: pointer; }
+  #notepad { display: none; width: 1120px; height: 700px; margin: 44px auto 0; background: #ffffff; border-radius: 10px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); overflow: hidden; flex-direction: column; position: relative; }
+  #notepad.open { display: flex; }
+  .titlebar { height: 40px; background: #f3f4f6; border-bottom: 1px solid #d1d5db; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-size: 14px; font-weight: 600; }
+  .toolbar { height: 40px; background: #f9fafb; border-bottom: 1px solid #e5e7eb; display: flex; align-items: center; gap: 10px; padding: 0 12px; }
+  .toolbar button { padding: 5px 12px; font-size: 13px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; color: #1f2937; }
+  .toolbar button:hover { background: #eff6ff; border-color: #60a5fa; }
+  #editor { flex: 1; width: 100%; border: none; outline: none; resize: none; padding: 18px 22px; font-size: 17px; line-height: 1.75; color: #111827; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  .statusbar { height: 32px; background: #f3f4f6; border-top: 1px solid #d1d5db; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-size: 13px; color: #4b5563; }
+  #replaceDialog { display: none; position: absolute; top: 86px; right: 20px; width: 390px; background: #ffffff; border: 1px solid #94a3b8; border-radius: 10px; box-shadow: 0 14px 34px rgba(15,23,42,0.28); padding: 14px; flex-direction: column; gap: 10px; z-index: 20; }
+  #replaceDialog.open { display: flex; }
+  .dlg-row { display: flex; align-items: center; gap: 8px; }
+  .dlg-row label { width: 78px; font-size: 13px; color: #334155; }
+  .dlg-row input { flex: 1; height: 32px; padding: 0 10px; border: 1px solid #94a3b8; border-radius: 6px; font-size: 14px; }
+  .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  .dlg-actions button { padding: 6px 14px; border-radius: 6px; border: 1px solid #94a3b8; background: #f8fafc; cursor: pointer; font-size: 13px; }
+  #replaceAllBtn { background: #2563eb; border-color: #1d4ed8; color: #fff; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div id="desktop">
+    <h2>Windows Desktop</h2>
+    <button id="openBtn" aria-label="打开记事本">记事本 (Notepad)</button>
+  </div>
+
+  <div id="notepad" role="application" aria-label="Notepad">
+    <div class="titlebar">
+      <span id="winTitle">essay.txt - Notepad</span>
+      <span id="saveBadge">未保存</span>
+    </div>
+    <div class="toolbar">
+      <button id="btnReplace" aria-label="查找和替换">替换 (Ctrl+H)</button>
+      <button id="btnSave" aria-label="保存">保存 (Ctrl+S)</button>
+    </div>
+    <textarea id="editor" aria-label="正文编辑框" placeholder="在此输入作文内容..."></textarea>
+    <div class="statusbar">
+      <span id="status" role="status">字数: 0 | 未保存</span>
+      <span>UTF-8 | Windows Notepad</span>
+    </div>
+
+    <div id="replaceDialog" role="dialog" aria-label="查找和替换">
+      <div class="dlg-row">
+        <label for="findInput">查找内容</label>
+        <input id="findInput" aria-label="查找内容" type="text" placeholder="原词">
+      </div>
+      <div class="dlg-row">
+        <label for="replaceInput">替换为</label>
+        <input id="replaceInput" aria-label="替换为" type="text" placeholder="新词">
+      </div>
+      <div class="dlg-actions">
+        <button id="replaceAllBtn" aria-label="全部替换">全部替换</button>
+        <button id="closeReplaceBtn" aria-label="关闭替换框">关闭</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const desktop = document.getElementById('desktop');
+const notepad = document.getElementById('notepad');
+const editor = document.getElementById('editor');
+const statusEl = document.getElementById('status');
+const saveBadge = document.getElementById('saveBadge');
+const replaceDialog = document.getElementById('replaceDialog');
+const findInput = document.getElementById('findInput');
+const replaceInput = document.getElementById('replaceInput');
+
+let launched = false;
+let saved = false;
+let replaceCount = 0;
+
+function charCount(text) {
+  return text.replace(/\s+/g, '').length;
+}
+
+function updateStatus() {
+  const n = charCount(editor.value);
+  const tag = saved ? '已保存' : '未保存 (UNSAVED)';
+  saveBadge.textContent = tag;
+  statusEl.textContent = `字数: ${n} | 状态: ${tag}` + (replaceCount > 0 ? ` | 已替换 ${replaceCount} 处` : '');
+  document.title = (saved ? 'essay.txt - Notepad' : '*essay.txt - Notepad (未保存)');
+}
+
+function launchNotepad() {
+  launched = true;
+  desktop.style.display = 'none';
+  notepad.classList.add('open');
+  editor.focus();
+  updateStatus();
+}
+window.launchNotepad = launchNotepad;
+
+function openReplace() {
+  if (!launched) launchNotepad();
+  replaceDialog.classList.add('open');
+  findInput.focus();
+  findInput.select();
+}
+
+function closeReplace() {
+  replaceDialog.classList.remove('open');
+  editor.focus();
+}
+
+function doReplaceAll() {
+  const needle = findInput.value;
+  const repl = replaceInput.value;
+  if (!needle) return;
+  const parts = editor.value.split(needle);
+  if (parts.length > 1) {
+    replaceCount += parts.length - 1;
+    editor.value = parts.join(repl);
+    saved = false;
+    updateStatus();
+  }
+  closeReplace();
+}
+
+function doSave() {
+  if (!launched) return;
+  saved = true;
+  updateStatus();
+}
+
+document.getElementById('openBtn').addEventListener('click', launchNotepad);
+document.getElementById('btnReplace').addEventListener('click', openReplace);
+document.getElementById('btnSave').addEventListener('click', doSave);
+document.getElementById('replaceAllBtn').addEventListener('click', doReplaceAll);
+document.getElementById('closeReplaceBtn').addEventListener('click', closeReplace);
+
+editor.addEventListener('input', () => {
+  saved = false;
+  updateStatus();
+});
+
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    doSave();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+    e.preventDefault();
+    openReplace();
+  } else if (e.key === 'Escape' && replaceDialog.classList.contains('open')) {
+    e.preventDefault();
+    closeReplace();
+  }
+});
+
+replaceInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    doReplaceAll();
+  }
+});
+
+window.__notepadState = () => ({
+  launched,
+  text: editor.value,
+  chars: charCount(editor.value),
+  saved,
+  replaceCount,
+  dialogOpen: replaceDialog.classList.contains('open'),
+});
+</script>
+</body>
+</html>

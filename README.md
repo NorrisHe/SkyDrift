@@ -99,11 +99,11 @@ python -m unittest discover -s worker/tests -t worker
 
 ### Optional Playwright long-task replay
 
-Requires `DESKTOP_IP`, `GATEWAY_IP`, `SGLIVE_PAGES`, and 16 kHz mono PCM16LE fixtures in `SKY_PCM`:
+Requires `DESKTOP_IP` and `GATEWAY_IP`. The self-contained `essay` task (open Notepad, write a ~500-character story, rename the protagonist via `Ctrl+H`, save) runs without external pages; `mail`, `wiki`, and `mine` also require `SGLIVE_PAGES` and 16 kHz mono PCM16LE fixtures in `SKY_PCM`:
 
 ```powershell
 go build -o bin/ahead_bridge.exe ./tests/e2e
-uv run --with playwright --with numpy --with pillow --with av --with httpx python tests/e2e/run.py bin/results.json
+uv run --with playwright --with numpy --with pillow --with av --with httpx python tests/e2e/run.py bin/results.json essay
 ```
 
 ## License

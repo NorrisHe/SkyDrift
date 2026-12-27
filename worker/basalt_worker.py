@@ -28,6 +28,7 @@ commands, send messages, purchase, transfer money or make irreversible changes.
 If pointer actions are allowed, click an input before typing unless focus is confirmed.
 To open an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), use ["launch","..."] directly instead of clicking icons or buttons.
 When asked to highlight, circle, draw, point out, annotate, or explain UI on screen without clicking, use ["annotate",{...}] and ["clear"].
+For long writing tasks, write complete paragraphs cleanly in ["type","..."]; to rename a character or word across a document, prefer Find & Replace (["key","ctrl+h"]).
 For searches, join spoken initials into the conventional product spelling. Verify
 the search result and open the matching page before declaring success.
 When unsafe or finished return ["done"]. Use normalized coordinates 0..1000."""
@@ -52,15 +53,22 @@ STRATEGIC_GOAL = re.compile(
     r"(?i)\b(?:play|game|strategy|plan|solve|compare|win|beat|optimize)\b"
     r"|玩|游戏|通关|策略|规划|攻略|选择|对比|决策|分析|解题|闯关"
 )
+LONG_TEXT_GOAL = re.compile(
+    r"(?i)\b(?:essay|story|article|report|composition|paragraph|novel|blog|draft|rewrite|continue writing)\b"
+    r"|\b\d{2,4}\s*words?\b"
+    r"|作文|文章|故事|小说|报告|文案|续写|扩写|写一篇|写一段|\d{2,4}\s*字"
+)
 
 
 def choose_thinking(instruction, text):
     """Return (mode, enable_thinking, max_tokens). Zero overhead on normal commands."""
+    long_text = bool(LONG_TEXT_GOAL.search(text or ""))
+    fast_limit = 800 if long_text else 160
     if (
         "The duplicate action was blocked." in instruction
         or "Interrupted text:" in instruction
     ):
-        return "recover", True, 240
+        return "recover", True, max(240, fast_limit)
     history_lines = []
     marker = "Actions already delivered to Windows:\n"
     if marker in instruction:
@@ -73,13 +81,13 @@ def choose_thinking(instruction, text):
                 break
     # If the model just stalled with wait, engage bounded reasoning to pick a real move.
     if history_lines and '"wait"' in history_lines[-1]:
-        return "recover", True, 240
+        return "recover", True, max(240, fast_limit)
     if STRATEGIC_GOAL.search(text or ""):
         n = len(history_lines)
         # Plan on step 1 and at step 7 checkpoint; keep intermediate reflex steps fast.
         if n == 0 or n == 6:
-            return "plan", True, 280
-    return "fast", False, 160
+            return "plan", True, max(280, fast_limit)
+    return "fast", False, fast_limit
 
 
 def endpoint(text):
@@ -442,13 +450,15 @@ async def chat_with_usage(system, content, limit, *, thinking=False):
     )
     r.raise_for_status()
     body = r.json()
-    text = (body["choices"][0]["message"].get("content") or "").strip()
+    choice = body["choices"][0]
+    text = (choice["message"].get("content") or "").strip()
+    finish = choice.get("finish_reason") or ""
     details = (body.get("usage") or {}).get("completion_tokens_details") or {}
-    return text, int(details.get("reasoning_tokens") or 0)
+    return text, int(details.get("reasoning_tokens") or 0), finish
 
 
 async def chat(system, content, limit, *, thinking=False):
-    text, _ = await chat_with_usage(system, content, limit, thinking=thinking)
+    text, _, _ = await chat_with_usage(system, content, limit, thinking=thinking)
     return text
 
 
@@ -746,22 +756,34 @@ async def generate(instruction, text, image, *, allow_thinking=True):
         + "\nTranscribed user request: "
         + json.dumps(spoken_terms(text), ensure_ascii=False)
     )
-    if "Focused control:" in instruction and "Actions already delivered" in instruction:
+    long_text = bool(LONG_TEXT_GOAL.search(text or ""))
+    if (
+        not long_text
+        and "Focused control:" in instruction
+        and "Actions already delivered" in instruction
+    ):
         suffix += '\nDo not click a field that already has focus. To replace the entire value of a focused text field, first use ["key","ctrl+a"], then on the next step type the new value. If the value is already correct move on.'
+    if long_text:
+        suffix += '\nThis is a long-form writing task. Write a full, detailed text meeting the requested length (e.g. ~500 characters) using rich ["type","..."] paragraphs WITHOUT newline characters (\\n) inside the string; use ["key","enter"] between paragraphs and never press ctrl+a. Do not save or return ["done"] until the document genuinely reaches the requested length.'
+    truncated = False
     for attempt in range(2):
         use_think = thinking if attempt == 0 else False
-        tok_limit = limit if attempt == 0 else 160
+        tok_limit = limit if attempt == 0 else max(limit * 2, 768 if truncated else 320)
         prompt_text = suffix
         if use_think:
             prompt_text += "\nThink very briefly (under 60 words), then output one JSON action array."
         if attempt:
-            prompt_text += "\nReturn one JSON array. Click takes two numbers. Type takes only one string, no target. No markdown."
-        raw, think_toks = await chat_with_usage(
+            if truncated:
+                prompt_text += "\nYour previous output was truncated before closing the JSON array. Return one complete, valid JSON action array."
+            else:
+                prompt_text += "\nReturn one JSON array. Click takes two numbers. Type takes only one string, no target. No markdown."
+        raw, think_toks, finish = await chat_with_usage(
             SYSTEM,
             [image, {"type": "text", "text": prompt_text}],
             tok_limit,
             thinking=use_think,
         )
+        truncated = finish == "length"
         try:
             result = json.loads(raw)
         except ValueError:
