@@ -8,7 +8,7 @@ Low-latency voice and vision agent for Windows desktops.
 |---|---|---|
 | `cmd/skydrift`, `internal/desktop` | Windows | Native GUI + floating HUD, 3A mic DSP, H.264 screen stream + SSIM reuse, UI Automation tree, safety guards, and input execution. |
 | `cmd/gateway`, `internal/rtc` | Linux GPU | KCP signaling + ordered Pion WebRTC data channels, H.264 frame buffering, and LRU peer tracking. |
-| `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, and speculative prefill. |
+| `worker/` | Linux GPU | FastAPI worker (`basalt_worker.py`) orchestrating streaming ASR (`run-asr.sh`), Basalt VLM, H.264 decoding, adaptive thinking, and speculative prefill with animated-stream backoff. |
 | `tests/e2e/` | Windows | Optional Playwright long-task benchmark runner. |
 
 ## Quick Start
@@ -30,7 +30,7 @@ Start the four services (keep the three model endpoints on `127.0.0.1`):
 # 1) Streaming ASR (:18931) via realtime-enabled SGLang-Omni
 OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash worker/run-asr.sh
 
-# 2) Vision LLM (:18932) via Basalt (stock binary works; see MoE patch below for lower latency on GB10)
+# 2) Vision LLM (:18932) via Basalt (stock binary works; see optional MoE patch below for lower latency on small prefills)
 basalt serve --model /path/to/Qwen4-35B-A3B-NVFP4.basalt \
   --alias qwen4-35b-a3b --host 127.0.0.1 --port 18932 \
   --kv nvfp4 --ple-io ram --max-context 16384 --max-running 2 --vision dynamic
@@ -42,7 +42,7 @@ python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 189
 ./bin/gateway --ip "$GATEWAY_IP" --peer "$DESKTOP_IP"
 ```
 
-#### Optional: GB10 Basalt MoE routing patch
+#### Optional: Basalt MoE routing patch
 
 Stock Basalt works out of the box, but its default MoE thresholds (`FP4_MIN_TOKENS=1024`, `g_stream_all_min=2048`) fall back to CPU routing on typical SkyDrift prefill lengths. From a built Basalt CUDA 13 Release checkout at revision `03718b9a0848be2d71a2899b89dfb80c096b8758`, run:
 

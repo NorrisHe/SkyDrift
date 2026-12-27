@@ -1,4 +1,4 @@
-"""Build an isolated single-GB10 NVFP4 experiment from Basalt Release objects."""
+"""Build an isolated single-GPU NVFP4 Basalt binary from Release build objects."""
 
 import shlex
 import shutil
@@ -42,10 +42,11 @@ args = [
 ]
 # routing.cpp instantiates Experts, layout.cpp owns scratch dimensions and global policy.
 objs = []
+cxx = shutil.which("c++") or "c++"
 for stem in ("layout", "routing"):
     obj = str(out / (stem + ".o"))
     subprocess.run(
-        ["/usr/bin/c++", *args, "-c", str(out / (stem + ".cpp")), "-o", obj], check=True
+        [cxx, *args, "-c", str(out / (stem + ".cpp")), "-o", obj], check=True
     )
     objs.append(obj)
 link = shlex.split((build / "CMakeFiles/basalt.dir/link.txt").read_text())

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 cd "${OMNI_ROOT:?Set OMNI_ROOT to the SGLang-Omni installation directory}"
-export PATH="$PWD/.venv/bin:/usr/local/cuda/bin:$PATH" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=4 MAX_JOBS=4
+export PATH="$PWD/.venv/bin:${CUDA_HOME:-/usr/local/cuda}/bin:$PATH" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=4 MAX_JOBS=4
 torch_lib=("$PWD"/.venv/lib/python*/site-packages/torch/lib)
 export LD_LIBRARY_PATH="${torch_lib[0]}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec python -u -m sglang_omni.cli serve \
