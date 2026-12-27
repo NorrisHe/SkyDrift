@@ -109,3 +109,23 @@ func TestTerminalResults(t *testing.T) {
 		}
 	}
 }
+
+func TestClickLoops(t *testing.T) {
+	a, _ := parse(`["click",587,211]`)
+	b := `["click",644,211]`
+	c := `["click",588,211]`
+	for _, tc := range []struct {
+		history []string
+		block   bool
+	}{
+		{[]string{c, c}, false},
+		{[]string{c, c, `["click",589,210]`}, true},
+		{[]string{b, c, `["click",645,209]`}, true},
+		{[]string{b, c, `["click",655,211]`}, false},
+		{[]string{b, `["key","tab"]`, b}, false},
+	} {
+		if repeated(a, tc.history) != tc.block {
+			t.Fatal(tc.history)
+		}
+	}
+}

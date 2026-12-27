@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -70,21 +69,27 @@ func repeated(a Action, history []string) bool {
 	if len(history) == 0 || a.Tool != "type" && a.Tool != "click" {
 		return false
 	}
-	limit := 1
-	if a.Tool == "click" {
-		// Games and steppers legitimately click the same button up to 3 times in a row.
-		limit = 3
-	}
-	if len(history) < limit {
+	last := len(history) - 1
+	prev, err := parse(history[last])
+	if err != nil || prev.Tool != a.Tool {
 		return false
 	}
-	for i := len(history) - limit; i < len(history); i++ {
-		prev, err := parse(history[i])
-		if err != nil || prev.Tool != a.Tool || prev.Text != a.Text || !slices.Equal(prev.Points, a.Points) {
+	if a.Tool == "type" {
+		return prev.Text == a.Text
+	}
+	// Allow three clicks on a stepper, then catch AAAA and ABAB despite coordinate jitter.
+	if last < 2 {
+		return false
+	}
+	near := func(raw string, target Action) bool {
+		old, err := parse(raw)
+		if err != nil || old.Tool != "click" {
 			return false
 		}
+		delta := old.Points[0].Sub(target.Points[0])
+		return max(delta.X, -delta.X, delta.Y, -delta.Y) <= 3
 	}
-	return true
+	return near(history[last-1], a) && near(history[last-2], prev)
 }
 
 func (o Options) Run(parent context.Context) (status string, err error) {
@@ -344,7 +349,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		}
 		if o.Live && repeated(action, state.History) {
 			if recheck || i+1 == o.Steps {
-				return "", errors.New("repeated action, inspect the current document")
+				return "", errors.New("interrupted: repeated input loop, inspect the current document")
 			}
 			recheck = true
 			continue
@@ -578,7 +583,7 @@ func nextInstruction(u *ui, g guard, state checkpoint, recheck bool, elapsed tim
 		instruction += fmt.Sprintf("\nVisual facts: %q", state.Facts)
 	}
 	if recheck {
-		instruction += "\nThe duplicate action was blocked. Check the new image. If the goal is satisfied return [\"done\"]. Do not send the same input again."
+		instruction += "\nRepeated input was blocked. Inspect the fresh image and history. Choose a different action that advances the goal or return [\"failed\"] if stuck. If the goal is satisfied return [\"done\"]. Do not send the same input again."
 	}
 	if state.Typing != "" {
 		instruction += fmt.Sprintf(" Interrupted text: %q. Characters sent: %d (-1 unknown). Check the caret before completing the missing text.", state.Typing, state.Typed)

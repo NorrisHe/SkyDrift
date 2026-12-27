@@ -164,6 +164,21 @@ def smooth_stroke(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
     return out
 
 
+def repeated(act, hist):
+    if act[0] == "type":
+        return bool(hist and act == json.loads(hist[-1]))
+    if act[0] != "click" or len(hist) < 3:
+        return False
+    a, b, c = map(json.loads, hist[-3:])
+
+    def near(x, y):
+        return (
+            x[0] == y[0] == "click" and abs(x[1] - y[1]) <= 3 and abs(x[2] - y[2]) <= 3
+        )
+
+    return near(a, c) and near(b, act)
+
+
 async def execute_action(page, act: list) -> None:
     tool = str(act[0]).lower()
     if tool == "click":
@@ -515,15 +530,13 @@ async def run(b, browser, root, name):
                 await rpc("preencode", **frame)
             prompt = await inst()
         if blocked:
-            prompt += '\nThe duplicate action was blocked. Check the new image. If the goal is satisfied return ["done"]. Do not send the same input again.'
+            prompt += '\nRepeated input was blocked. Inspect the fresh image and history. Choose a different action that advances the goal or return ["failed"] if stuck. If the goal is satisfied return ["done"]. Do not send the same input again.'
         before = clock()
         act = json.loads(
             await rpc("video", **turn_auth, instruction=prompt, after_ns=1, **frame)
         )
         rpcms = ms(before)
-        duplicate = bool(
-            hist and act[0] in ("type", "click") and act == json.loads(hist[-1])
-        )
+        duplicate = repeated(act, hist)
         if duplicate and blocked:
             break
         blocked = duplicate
