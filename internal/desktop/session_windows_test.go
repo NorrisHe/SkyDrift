@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,22 @@ func TestClickLoops(t *testing.T) {
 		if repeated(a, tc.history) != tc.block {
 			t.Fatal(tc.history)
 		}
+	}
+}
+
+func TestIrregularClickRecovery(t *testing.T) {
+	history := []string{`["launch","paint"]`, `["click",587,208]`, `["click",587,208]`, `["click",644,208]`, `["click",586,161]`}
+	click, _ := parse(`["click",587,208]`)
+	if repeated(click, history[:3]) || !repeated(click, history) {
+		t.Fatal("expected recovery on return to the earlier target")
+	}
+	inst := nextInstruction(nil, guard{win: window{PID: uint32(os.Getpid())}}, checkpoint{History: history}, true, 0)
+	if !strings.Contains(inst, "The duplicate action was blocked.") || !strings.Contains(inst, "use it now") {
+		t.Fatal("missing worker recovery signal or selection context")
+	}
+	draw, err := parse(`["draw",[[[300,400],[320,420]]]]`)
+	if err != nil || repeated(draw, history) || repeated(click, append(history, `["draw","2 strokes"]`, history[1])) {
+		t.Fatal("a stroke must break the click sequence", err)
 	}
 }
 

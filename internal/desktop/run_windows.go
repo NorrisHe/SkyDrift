@@ -77,19 +77,35 @@ func repeated(a Action, history []string) bool {
 	if a.Tool == "type" {
 		return prev.Text == a.Text
 	}
-	// Allow three clicks on a stepper, then catch AAAA and ABAB despite coordinate jitter.
+	// Allow three initial clicks on a stepper. Catch alternating clicks and irregular returns.
 	if last < 2 {
 		return false
 	}
-	near := func(raw string, target Action) bool {
-		old, err := parse(raw)
-		if err != nil || old.Tool != "click" {
-			return false
-		}
+	near := func(old, target Action) bool {
 		delta := old.Points[0].Sub(target.Points[0])
 		return max(delta.X, -delta.X, delta.Y, -delta.Y) <= 3
 	}
-	return near(history[last-1], a) && near(history[last-2], prev)
+	hits := 0
+	secondMatches := false
+	for i := last; i >= 0 && i > last-8; i-- {
+		old, err := parse(history[i])
+		if err != nil || old.Tool != "click" {
+			break
+		}
+		if i == last-2 && secondMatches && near(old, prev) {
+			return true
+		}
+		if near(old, a) {
+			if i == last-1 {
+				secondMatches = true
+			}
+			hits++
+		}
+		if hits >= 2 && i <= last-2 {
+			return true
+		}
+	}
+	return false
 }
 
 func (o Options) Run(parent context.Context) (status string, err error) {
@@ -354,6 +370,9 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				return "", errors.New("interrupted: repeated input loop, inspect the current document")
 			}
 			recheck = true
+			if o.Video {
+				after = o.video.now()
+			}
 			continue
 		}
 		recheck = false
@@ -580,12 +599,15 @@ func nextInstruction(u *ui, g guard, state checkpoint, recheck bool, elapsed tim
 		recent := []rune(strings.Join(state.History, "\n"))
 		instruction += "\nActions already delivered to Windows:\n" + string(recent[max(0, len(recent)-3000):])
 		instruction += "\nAct directly on the current image. Never output [\"wait\",...] unless a loading screen blocks all interaction. If the goal is fully complete, return [\"done\"]."
+		if last, err := parse(state.History[len(state.History)-1]); err == nil && last.Tool == "click" {
+			instruction += "\n" + `Check the last click in the image. If a tool or option is selected, use it now before selecting another. For example, after selecting a color, use ["draw",...] on the canvas. After focusing a field, enter the requested text.`
+		}
 	}
 	if len(state.Facts) != 0 {
 		instruction += fmt.Sprintf("\nVisual facts: %q", state.Facts)
 	}
 	if recheck {
-		instruction += "\nRepeated input was blocked. Inspect the fresh image and history. Choose a different action that advances the goal or return [\"failed\"] if stuck. If the goal is satisfied return [\"done\"]. Do not send the same input again."
+		instruction += "\nThe duplicate action was blocked. Inspect the fresh image and history. Stop cycling through controls. Use the current selection to advance the goal or return [\"failed\"] if stuck. If the goal is satisfied return [\"done\"]. Do not send the same input again."
 	}
 	if state.Typing != "" {
 		instruction += fmt.Sprintf(" Interrupted text: %q. Characters sent: %d (-1 unknown). Check the caret before completing the missing text.", state.Typing, state.Typed)

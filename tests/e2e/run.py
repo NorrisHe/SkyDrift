@@ -176,7 +176,16 @@ def repeated(act, hist):
             x[0] == y[0] == "click" and abs(x[1] - y[1]) <= 3 and abs(x[2] - y[2]) <= 3
         )
 
-    return near(a, c) and near(b, act)
+    if near(a, c) and near(b, act):
+        return True
+    hits = 0
+    for i, old in enumerate(map(json.loads, reversed(hist[-8:]))):
+        if old[0] != "click":
+            break
+        hits += near(old, act)
+        if hits >= 2 and i >= 2:
+            return True
+    return False
 
 
 async def execute_action(page, act: list) -> None:
@@ -276,6 +285,8 @@ def build_instruction(
                 'If the screen has not finished updating yet, use ["wait",0.5] instead of repeating the action.'
             )
         inst += '\nInspect the current image. Do not repeat successful actions. If the requested text is already present and no more steps are required, return ["done"].'
+        if json.loads(history[-1])[0] == "click":
+            inst += '\nCheck the last click in the image. If a tool or option is selected, use it now before selecting another. For example, after selecting a color, use ["draw",...] on the canvas. After focusing a field, enter the requested text.'
     return inst + PROMPT_FOOTER
 
 
@@ -530,7 +541,7 @@ async def run(b, browser, root, name):
                 await rpc("preencode", **frame)
             prompt = await inst()
         if blocked:
-            prompt += '\nRepeated input was blocked. Inspect the fresh image and history. Choose a different action that advances the goal or return ["failed"] if stuck. If the goal is satisfied return ["done"]. Do not send the same input again.'
+            prompt += '\nThe duplicate action was blocked. Inspect the fresh image and history. Stop cycling through controls. Use the current selection to advance the goal or return ["failed"] if stuck. If the goal is satisfied return ["done"]. Do not send the same input again.'
         before = clock()
         act = json.loads(
             await rpc("video", **turn_auth, instruction=prompt, after_ns=1, **frame)

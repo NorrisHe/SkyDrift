@@ -37,7 +37,7 @@ Low-latency voice and vision agent for Windows desktops.
 
 Update the worker, gateway and client together for speech discard support. Only `done` reports model completion. Unsafe requests return `refused` and unfinished tasks can return `failed`. Neither counts as success.
 
-The Windows client checks foreground and UI Automation target processes, sensitive control labels, and shortcuts before input. Recognized terminal, security, payment, send and destructive actions are refused for manual handling. These checks depend on visible labels and process identity and cannot guarantee detection in arbitrary applications. Repeated or alternating clicks within three normalized units trigger a fresh observation, then pause if the loop persists.
+The Windows client checks foreground and UI Automation target processes, sensitive control labels, and shortcuts before input. Recognized terminal, security, payment, send and destructive actions are refused for manual handling. These checks depend on visible labels and process identity and cannot guarantee detection in arbitrary applications. The client checks up to eight consecutive clicks for alternating targets or a third visit to one target (within three normalized units), allowing three initial clicks on a stepper. It requests a fresh frame and replans once before pausing a persistent loop.
 
 ## Quick Start
 
