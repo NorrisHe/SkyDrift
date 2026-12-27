@@ -84,9 +84,9 @@ const (
 	menuExitApp     = 1005
 	hudAnimTimerID  = 42
 	hudAnimTimerMs  = 16 // ~60fps spring & shimmer motion
-	hudMaxPillDipW  = 584
-	hudIdlePillDipW = 508
-	hudPillDipH     = 50
+	hudMaxPillDipW  = 524
+	hudIdlePillDipW = 448
+	hudPillDipH     = 48
 	hudPadDip       = 14
 	hudCanvasDipW   = hudMaxPillDipW + hudPadDip*2
 	hudCanvasDipH   = hudPillDipH + hudPadDip*2
@@ -1015,20 +1015,20 @@ func (a *desktopApp) renderHUD() {
 	cv.circle(cx, cy, sf(5.0), snap.accentColor)
 
 	// Brand + live status text (adapts dynamically to morphed pill width)
-	eqStartDip := rightDip - 246
-	cv.drawText(a.hudFonts.bold, "SkyDrift", dipRect(leftDip+38, topDip+9, leftDip+104, topDip+41, d), colRGB(242, 244, 247), dtLeft|dtVCenter|dtSingleLine)
+	eqStartDip := rightDip - 200
+	cv.drawText(a.hudFonts.bold, "SkyDrift", dipRect(leftDip+38, topDip+8, leftDip+102, topDip+40, d), colRGB(242, 244, 247), dtLeft|dtVCenter|dtSingleLine)
 	line := snap.statusText
 	if snap.t1Ms > 0 && (snap.phase == "DONE" || snap.phase == "IDLE") {
 		line = fmt.Sprintf("T1 %.0fms · %s", snap.t1Ms, snap.statusText)
 	}
-	cv.drawText(a.hudFonts.main, line, dipRect(leftDip+108, topDip+9, eqStartDip-8, topDip+41, d), colRGB(168, 182, 200), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+	cv.drawText(a.hudFonts.main, line, dipRect(leftDip+106, topDip+8, eqStartDip-8, topDip+40, d), colRGB(168, 182, 200), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// 10-bar 60fps spring-smoothed harmonic waveform
 	for i := range 10 {
 		v := a.anim.smoothBars[i]
 		dist := math.Abs(float64(i)-4.5) / 4.5
 		env := 0.55 + 0.45*math.Cos(dist*math.Pi*0.5)
-		bh := max(int32(3), int32(math.Round(v*24*env)))
+		bh := max(int32(3), int32(math.Round(v*22*env)))
 		bx := eqStartDip + int32(i)*5
 		barCol := colRGB(72, 84, 100)
 		if snap.running && !snap.muted {
@@ -1037,36 +1037,45 @@ func (a *desktopApp) renderHUD() {
 				barCol.A = 145
 			}
 		}
-		cv.roundRect(dipRect(bx, topDip+25-bh/2, bx+3, topDip+25+(bh+1)/2, d), sf(1.5), barCol, colRGBA(0, 0, 0, 0), 0)
+		cv.roundRect(dipRect(bx, topDip+24-bh/2, bx+3, topDip+24+(bh+1)/2, d), sf(1.5), barCol, colRGBA(0, 0, 0, 0), 0)
 	}
 
-	// Crisp right-aligned pill buttons (never steal focus)
+	// Pure icon circular buttons (28x28 DIP, zero text, never steal focus)
 	var btns []hitBox
-	drawBtn := func(id, label string, l, r int32, fill, fg, brd rgbaColor) {
-		rect := dipRect(l, topDip+11, r, topDip+39, d)
+	sc := float64(d) / 96.0
+	drawIconBtn := func(id string, l int32, fill, brd rgbaColor, drawGlyph func(cx, cy float64)) {
+		rect := dipRect(l, topDip+10, l+28, topDip+38, d)
 		if snap.hudHover == id {
-			fill = colRGB(min(255, fill.R+22), min(255, fill.G+22), min(255, fill.B+22))
-			brd = colRGB(min(255, brd.R+35), min(255, brd.G+35), min(255, brd.B+35))
+			fill = colRGB(min(255, fill.R+24), min(255, fill.G+24), min(255, fill.B+24))
+			brd = colRGB(min(255, brd.R+40), min(255, brd.G+40), min(255, brd.B+40))
 		}
-		cv.roundRect(rect, sf(11), fill, brd, sf(1))
-		cv.drawText(a.hudFonts.small, label, rect, fg, dtCenter|dtVCenter|dtSingleLine)
+		cv.roundRect(rect, sf(14), fill, brd, sf(1))
+		cxBtn := float64(rect.Left+rect.Right) / 2.0
+		cyBtn := float64(rect.Top+rect.Bottom) / 2.0
+		drawGlyph(cxBtn, cyBtn)
 		btns = append(btns, hitBox{id: id, rect: rect})
 	}
 
-	btnX := rightDip - 188
-	micLbl := "开麦"
+	btnX := rightDip - 142
 	micBg, micFg, micBrd := colRGB(14, 52, 42), colRGB(16, 232, 164), colRGB(24, 96, 74)
 	if snap.muted {
-		micLbl = "静音"
-		micBg, micFg, micBrd = colRGB(28, 35, 46), colRGB(148, 163, 184), colRGB(50, 62, 78)
+		micBg, micFg, micBrd = colRGB(28, 35, 46), colRGB(148, 163, 184), colRGB(52, 64, 80)
 	}
-	drawBtn("hud_mic", micLbl, btnX, btnX+42, micBg, micFg, micBrd)
-	drawBtn("hud_stop", "急停", btnX+47, btnX+89, colRGB(62, 22, 32), colRGB(255, 138, 152), colRGB(110, 42, 56))
-	drawBtn("hud_main", "控制台", btnX+94, btnX+148, colRGB(22, 34, 48), colRGB(147, 197, 253), colRGB(46, 68, 92))
-	drawBtn("hud_hide", "—", btnX+153, btnX+177, colRGB(22, 28, 38), colRGB(138, 152, 170), colRGB(44, 54, 68))
+	drawIconBtn("hud_mic", btnX, micBg, micBrd, func(cx, cy float64) {
+		cv.drawMicIcon(cx, cy, sc, snap.muted, micFg)
+	})
+	drawIconBtn("hud_stop", btnX+34, colRGB(62, 22, 32), colRGB(110, 42, 56), func(cx, cy float64) {
+		cv.drawStopIcon(cx, cy, sc, colRGB(255, 118, 134))
+	})
+	drawIconBtn("hud_main", btnX+68, colRGB(22, 34, 48), colRGB(46, 68, 92), func(cx, cy float64) {
+		cv.drawGridIcon(cx, cy, sc, colRGB(147, 197, 253))
+	})
+	drawIconBtn("hud_hide", btnX+102, colRGB(22, 28, 38), colRGB(44, 54, 68), func(cx, cy float64) {
+		cv.drawHideIcon(cx, cy, sc, colRGB(148, 163, 184))
+	})
 	a.hudButtons = btns
 
-	cv.finalizeLayeredMask(pill, sf(25), 242)
+	cv.finalizeLayeredMask(pill, sf(24), 242)
 
 	ptSrc := winPoint{0, 0}
 	sz := winSize{int32(totalW), int32(totalH)}
@@ -1197,14 +1206,21 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 	cacheDir, _ := os.UserCacheDir()
 	dataPath := filepath.Join(cacheDir, "SkyDrift", "webview2")
 
+	// go-webview2 takes raw physical pixels, so scale desired DIPs by monitor DPI.
+	sysDPI := windowDPI(0)
+	screenW, _, _ := pGetSystemMetrics.Call(0)
+	screenH, _, _ := pGetSystemMetrics.Call(1)
+	initW := min(int32(screenW)*90/100, dip(1120, sysDPI))
+	initH := min(int32(screenH)*88/100, dip(720, sysDPI))
+
 	wv := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,
 		DataPath:  dataPath,
 		WindowOptions: webview2.WindowOptions{
 			Title:  "SkyDrift",
-			Width:  1080,
-			Height: 700,
+			Width:  uint(initW),
+			Height: uint(initH),
 			Center: true,
 		},
 	})
@@ -1212,6 +1228,7 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 		return fmt.Errorf("Edge WebView2 Runtime unavailable")
 	}
 	defer wv.Destroy()
+	wv.SetSize(int(dip(880, sysDPI)), int(dip(580, sysDPI)), webview2.HintMin)
 
 	app := &desktopApp{
 		rootCtx:    ctx,
@@ -1272,8 +1289,6 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 	}
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wcHUD)))
 
-	sysDPI := windowDPI(0)
-	screenW, _, _ := pGetSystemMetrics.Call(0)
 	hudW := dip(hudCanvasDipW, sysDPI)
 	hudH := dip(hudCanvasDipH, sysDPI)
 	hudX := max(int32(10), (int32(screenW)-hudW)/2)
@@ -1347,9 +1362,9 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 
 	wv.SetHtml(consoleHTML)
 
-	if autoStart {
+	if autoStart || cfg.GatewayIP != "127.0.0.1" {
 		go func() {
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(200 * time.Millisecond)
 			_ = app.startService(cfg)
 		}()
 	}

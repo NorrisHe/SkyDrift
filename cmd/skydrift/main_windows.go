@@ -9,8 +9,26 @@ import (
 	"os"
 	"os/signal"
 
+	"golang.org/x/sys/windows"
 	"skydrift/internal/desktop"
 )
+
+// attachParentConsole reattaches stdout/stderr when a windowsgui binary is
+// invoked with CLI flags from PowerShell or cmd, while keeping double-click
+// GUI launches completely console-free.
+func attachParentConsole() {
+	const attachParent = ^uintptr(0)
+	if r, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("AttachConsole").Call(attachParent); r != 0 {
+		if f, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
+			os.Stdout = f
+			os.Stderr = f
+			log.SetOutput(f)
+		}
+		if in, err := os.OpenFile("CONIN$", os.O_RDONLY, 0); err == nil {
+			os.Stdin = in
+		}
+	}
+}
 
 func main() {
 	var o desktop.Options
@@ -68,6 +86,7 @@ func main() {
 		}
 		return
 	}
+	attachParentConsole()
 	if sources != 1 || o.Remember != "" && o.ForgetKey != "" {
 		log.Fatal("choose one input or session command")
 	}

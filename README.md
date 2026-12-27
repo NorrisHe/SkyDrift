@@ -16,7 +16,7 @@ Use Go 1.26.2 or later. Build the Windows x64 client in PowerShell.
 
 ~~~powershell
 $env:CGO_ENABLED = '0'
-go build -trimpath -ldflags="-s -w" -o bin/skydrift.exe ./cmd/skydrift
+go build -trimpath -ldflags="-s -w -H=windowsgui" -o bin/skydrift.exe ./cmd/skydrift
 ~~~
 
 Distribute `skydrift.exe` on its own. It uses Windows UI Automation,

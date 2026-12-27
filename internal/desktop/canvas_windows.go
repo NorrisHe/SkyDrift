@@ -414,6 +414,79 @@ func (c *dibCanvas) roundRectShimmer(r winRect, radius, borderW, sweepX, sweepW 
 	}
 }
 
+func (c *dibCanvas) line(x0, y0, x1, y1, thickness float64, col rgbaColor) {
+	half := thickness / 2.0
+	dx, dy := x1-x0, y1-y0
+	lenSq := dx*dx + dy*dy
+	minX := max(0, int(math.Floor(math.Min(x0, x1)-half-1)))
+	maxX := min(c.w, int(math.Ceil(math.Max(x0, x1)+half+2)))
+	minY := max(0, int(math.Floor(math.Min(y0, y1)-half-1)))
+	maxY := min(c.h, int(math.Ceil(math.Max(y0, y1)+half+2)))
+	for y := minY; y < maxY; y++ {
+		py := float64(y) + 0.5
+		for x := minX; x < maxX; x++ {
+			px := float64(x) + 0.5
+			t := 0.0
+			if lenSq > 1e-6 {
+				t = math.Max(0, math.Min(1, ((px-x0)*dx+(py-y0)*dy)/lenSq))
+			}
+			d := math.Hypot(px-(x0+t*dx), py-(y0+t*dy)) - half
+			if d < 1.0 {
+				cov := math.Max(0, math.Min(1, 0.5-d))
+				c.blendPixel(x, y, col, cov)
+			}
+		}
+	}
+}
+
+func (c *dibCanvas) drawMicIcon(cx, cy, sc float64, muted bool, col rgbaColor) {
+	// Capsule body
+	r := winRect{
+		int32(math.Round(cx - 2.6*sc)), int32(math.Round(cy - 6.0*sc)),
+		int32(math.Round(cx + 2.6*sc)), int32(math.Round(cy + 1.2*sc)),
+	}
+	c.roundRect(r, 2.6*sc, col, colRGBA(0, 0, 0, 0), 0)
+	// U-cradle (bottom arc approximated with crisp thick segments)
+	c.line(cx-4.6*sc, cy-1.2*sc, cx-4.6*sc, cy+1.0*sc, 1.4*sc, col)
+	c.line(cx+4.6*sc, cy-1.2*sc, cx+4.6*sc, cy+1.0*sc, 1.4*sc, col)
+	c.line(cx-4.5*sc, cy+1.0*sc, cx-2.2*sc, cy+3.4*sc, 1.4*sc, col)
+	c.line(cx+4.5*sc, cy+1.0*sc, cx+2.2*sc, cy+3.4*sc, 1.4*sc, col)
+	c.line(cx-2.2*sc, cy+3.4*sc, cx+2.2*sc, cy+3.4*sc, 1.4*sc, col)
+	// Stand + base
+	c.line(cx, cy+3.4*sc, cx, cy+6.0*sc, 1.4*sc, col)
+	c.line(cx-2.8*sc, cy+6.0*sc, cx+2.8*sc, cy+6.0*sc, 1.4*sc, col)
+	if muted {
+		c.line(cx-5.8*sc, cy-5.5*sc, cx+5.8*sc, cy+5.8*sc, 1.8*sc, colRGB(255, 84, 104))
+	}
+}
+
+func (c *dibCanvas) drawStopIcon(cx, cy, sc float64, col rgbaColor) {
+	h := 4.3 * sc
+	r := winRect{
+		int32(math.Round(cx - h)), int32(math.Round(cy - h)),
+		int32(math.Round(cx + h)), int32(math.Round(cy + h)),
+	}
+	c.roundRect(r, 2.2*sc, col, colRGBA(0, 0, 0, 0), 0)
+}
+
+func (c *dibCanvas) drawGridIcon(cx, cy, sc float64, col rgbaColor) {
+	gap := 1.4 * sc
+	sz := 4.2 * sc
+	for _, ox := range []float64{-gap - sz, gap} {
+		for _, oy := range []float64{-gap - sz, gap} {
+			r := winRect{
+				int32(math.Round(cx + ox)), int32(math.Round(cy + oy)),
+				int32(math.Round(cx + ox + sz)), int32(math.Round(cy + oy + sz)),
+			}
+			c.roundRect(r, 1.2*sc, col, colRGBA(0, 0, 0, 0), 0)
+		}
+	}
+}
+
+func (c *dibCanvas) drawHideIcon(cx, cy, sc float64, col rgbaColor) {
+	c.line(cx-4.5*sc, cy, cx+4.5*sc, cy, 1.7*sc, col)
+}
+
 func (c *dibCanvas) drawText(font uintptr, text string, r winRect, col rgbaColor, flags uintptr) {
 	u16, err := syscall.UTF16FromString(text)
 	if err != nil || len(u16) <= 1 {

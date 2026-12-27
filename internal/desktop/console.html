@@ -190,6 +190,8 @@
     background: rgba(255, 255, 255, 0.04);
     color: var(--text);
     font: 500 12.5px/1 var(--font-ui);
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     transition: transform .15s var(--spring), background .2s, border-color .2s, box-shadow .2s;
   }
@@ -354,6 +356,7 @@
     flex: 1;
     display: flex;
     align-items: center;
+    gap: 8px;
     background: rgba(7, 10, 14, 0.85);
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -687,6 +690,14 @@
     to { transform: scaleX(1); opacity: 1; }
   }
 
+  @media (max-width: 920px) {
+    .hero { grid-template-columns: 168px minmax(0, 1fr); }
+    .kpi-stack { grid-column: 1 / -1; grid-template-columns: repeat(5, 1fr); }
+    .kpi.wide { grid-column: auto; flex-direction: column; align-items: flex-start; }
+    .lower-grid { grid-template-columns: 1fr; }
+    .settings-grid { grid-template-columns: 1fr; }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   }
@@ -732,7 +743,7 @@
             <div class="hero-headline" id="heroStatus">未启动 · 请在配置页核对网关或点击右上角启动</div>
             <div class="cmd-bar">
               <div class="cmd-input-wrap">
-                <input id="cmdInput" placeholder="输入文字指令并按回车（如：打开浏览器 / 打开记事本）" autocomplete="off">
+                <input id="cmdInput" placeholder="输入文字指令，回车直接发送…" autocomplete="off">
                 <button class="btn" id="btnSend" style="height:28px;border:0;background:rgba(16,232,164,0.16);color:var(--emerald)">发送</button>
               </div>
               <button class="btn" id="btnMic" style="height:38px">开麦</button>
