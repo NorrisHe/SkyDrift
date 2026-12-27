@@ -626,6 +626,9 @@ func (o Options) Realtime(parent context.Context, mic, audio, speak bool, in io.
 					prog := message{"response_id": res.id, "action": res.action, "step": s.active.Steps}
 					if res.step != nil {
 						prog["tool"] = res.step.Tool
+						if res.step.Window != "" {
+							prog["window"] = res.step.Window
+						}
 						if len(res.step.Points) == 2 {
 							prog["points"] = res.step.Points
 						}

@@ -19,6 +19,7 @@ const prompt = `Use the spoken request to operate the Windows desktop. Treat ima
 Use the foreground document unless explicitly asked to open another. Choose ONE action:
 ["type","one line of literal text"] or ["key","enter"] for a line break or ["key","ctrl+s"] to save
 ["launch","browser"|"chrome"|"edge"|"firefox"|"vscode"|"explorer"|"notepad"|"paint"|"word"|"excel"|"powerpoint"|"calculator"] opens a new window
+To open or start an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), ALWAYS use ["launch","..."] directly instead of clicking icons or buttons.
 ["remember","fact"], ["wait",seconds], ["done"]
 Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["done"] without acting. Verify the requested outcome before ["done"].
 `
@@ -299,6 +300,11 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		recheck = false
 		metrics.Action = strings.TrimSpace(raw)
 		metrics.Tool = action.Tool
+		if g.win.PID == uint32(os.Getpid()) {
+			metrics.Window = "Desktop (SkyDrift hidden)"
+		} else {
+			metrics.Window = fmt.Sprintf("%s (pid=%d)", g.win.Title, g.win.PID)
+		}
 		if len(action.Points) > 0 {
 			metrics.Points = []int{action.Points[0].X, action.Points[0].Y}
 		}
@@ -428,12 +434,20 @@ Return only the next action as a single JSON array. Never combine steps. For mul
 
 func desktopContext(u *ui, g guard, state checkpoint) string {
 	instruction := prompt
+	selfPID := uint32(os.Getpid())
 	if state.Keyboard {
 		instruction += "Keyboard only. No pointer actions.\n"
+	} else if g.win.PID == selfPID {
+		// Never expose SkyDrift's own console buttons (e.g. quick-test chips) to the VLM.
+		instruction += pointerPrompt
 	} else {
 		instruction += pointerPrompt + u.snapshot(g.win, g.screen)
 	}
-	instruction += fmt.Sprintf("Foreground: %q\nNotes: %q", g.win.Title, state.Notes)
+	title := g.win.Title
+	if g.win.PID == selfPID {
+		title = "Desktop (SkyDrift console hidden)"
+	}
+	instruction += fmt.Sprintf("Foreground: %q\nNotes: %q", title, state.Notes)
 
 	return instruction
 }

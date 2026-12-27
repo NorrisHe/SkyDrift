@@ -36,6 +36,7 @@ type StepMetrics struct {
 	Step      int     `json:"step"`
 	Action    string  `json:"action"`
 	Tool      string  `json:"tool,omitempty"`
+	Window    string  `json:"window,omitempty"`
 	Points    []int   `json:"points,omitempty"`
 	CaptureMs float64 `json:"capture_ms"`
 	SSIMMs    float64 `json:"ssim_ms,omitempty"`

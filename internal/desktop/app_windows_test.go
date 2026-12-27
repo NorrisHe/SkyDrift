@@ -1,6 +1,13 @@
 package desktop
 
-import "testing"
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+	"strings"
+	"testing"
+)
 
 func TestUIStateAndHitTest(t *testing.T) {
 	cfg := UIConfig{LocalIP: "127.0.0.1", GatewayIP: "127.0.0.1", Port: 18935, Session: "demo", Live: true, Video: true, ShowHUD: true}
@@ -29,5 +36,48 @@ func TestUIStateAndHitTest(t *testing.T) {
 	}
 	if got := hitTestBoxes(boxes, 120, 25); got != "" {
 		t.Fatalf("expected miss, got %q", got)
+	}
+}
+
+func TestDesktopContextHidesOwnWindow(t *testing.T) {
+	g := guard{win: window{Handle: 1, PID: uint32(os.Getpid()), Title: "SkyDrift"}}
+	got := desktopContext(nil, g, checkpoint{})
+	if strings.Contains(got, `"SkyDrift"`) {
+		t.Fatalf("expected own SkyDrift console window title to be hidden, got %q", got)
+	}
+	if !strings.Contains(got, "Desktop (SkyDrift console hidden)") {
+		t.Fatalf("expected hidden desktop label, got %q", got)
+	}
+}
+
+func TestStopActiveTaskCancelsOrStopsService(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	app := &desktopApp{
+		state:   newUIState(UIConfig{Session: "demo"}),
+		svcPipe: pw,
+	}
+	app.state.running = true
+	app.state.activeID = "resp_123"
+
+	gotCh := make(chan map[string]any, 1)
+	go func() {
+		line, _ := bufio.NewReader(pr).ReadBytes('\n')
+		var m map[string]any
+		_ = json.Unmarshal(line, &m)
+		gotCh <- m
+	}()
+
+	app.stopActiveTask("hud")
+	got := <-gotCh
+	if got["type"] != "response.cancel" || got["response_id"] != "resp_123" {
+		t.Fatalf("expected response.cancel for resp_123, got %v", got)
+	}
+
+	// When no task is active, clicking stop should stop the running service.
+	app.state.activeID = ""
+	app.stopActiveTask("hud")
+	if app.state.running || app.state.phase != "STOPPED" {
+		t.Fatalf("expected service stopped when idle, running=%v phase=%s", app.state.running, app.state.phase)
 	}
 }

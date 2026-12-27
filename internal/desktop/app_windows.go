@@ -143,6 +143,47 @@ func detectLocalTailscaleIP() string {
 	return "127.0.0.1"
 }
 
+func uiLogPath() (string, error) {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "SkyDrift")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "skydrift.log"), nil
+}
+
+type fileLogger struct {
+	mu   sync.Mutex
+	path string
+}
+
+func (l *fileLogger) write(level, text string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.path == "" {
+		return
+	}
+	if info, err := os.Stat(l.path); err == nil && info.Size() > 5<<20 {
+		_ = os.Remove(l.path + ".old")
+		_ = os.Rename(l.path, l.path+".old")
+	}
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	lvl := level
+	if lvl == "" {
+		lvl = "info"
+	}
+	_, _ = fmt.Fprintf(f, "%s [%s] %s\n", time.Now().Format("2006-01-02 15:04:05.000"), lvl, text)
+}
+
+var clientLog fileLogger
+
 func uiConfigPath() (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
@@ -355,9 +396,10 @@ func (s *uiState) recordMic(rms float64, voiced bool) {
 
 func (s *uiState) pushLogLocked(level, text string) {
 	s.logs = append([]logEntryJSON{{TS: time.Now().Format("15:04:05"), Level: level, Text: text}}, s.logs...)
-	if len(s.logs) > 60 {
-		s.logs = s.logs[:60]
+	if len(s.logs) > 200 {
+		s.logs = s.logs[:200]
 	}
+	go clientLog.write(level, text)
 }
 
 func (s *uiState) pushBarLocked(row wfRowJSON) {
@@ -419,6 +461,7 @@ func (s *uiState) applyEvent(m map[string]any) {
 	case "response.created":
 		if r, ok := m["response"].(*response); ok && r != nil {
 			s.activeID = r.ID
+			s.pushLogLocked("act", "任务已创建 id="+r.ID)
 		}
 		s.steps = 0
 		s.phase = "ACTING"
@@ -429,6 +472,7 @@ func (s *uiState) applyEvent(m map[string]any) {
 		s.steps = step
 		act, _ := m["action"].(string)
 		tool, _ := m["tool"].(string)
+		winName, _ := m["window"].(string)
 		capMs := numField(m, "capture_ms")
 		rpcMs := numField(m, "rpc_ms")
 		execMs := numField(m, "exec_ms")
@@ -452,6 +496,9 @@ func (s *uiState) applyEvent(m map[string]any) {
 		if pipeHit {
 			tag += " [PIPE]"
 		}
+		if winName != "" {
+			tag += " win=" + winName
+		}
 		s.pushBarLocked(wfRowJSON{
 			Label: fmt.Sprintf("#%d %s", step, tool),
 			Segs: []wfSegJSON{
@@ -461,7 +508,7 @@ func (s *uiState) applyEvent(m map[string]any) {
 			},
 			Total: totMs,
 		})
-		s.pushLogLocked("act", fmt.Sprintf("#%d %s  RPC=%.0fms Exec=%.0fms%s", step, act, rpcMs, execMs, tag))
+		s.pushLogLocked("act", fmt.Sprintf("#%d %s  Cap=%.0fms RPC=%.0fms Exec=%.0fms%s", step, act, capMs, rpcMs, execMs, tag))
 	case "response.done":
 		s.activeID = ""
 		if t2 := numField(m, "t2_ms"); t2 > 0 {
@@ -736,17 +783,40 @@ func (a *desktopApp) sendTextCommand(text string) error {
 	return nil
 }
 
-func (a *desktopApp) stopActiveTask() {
+func (a *desktopApp) stopActiveTask(source string) {
 	a.state.mu.Lock()
 	id := a.state.activeID
+	running := a.state.running
 	a.state.mu.Unlock()
 	if id != "" {
-		_ = a.sendJSONL(map[string]any{
-			"type":        "response.pause",
+		a.state.mu.Lock()
+		a.state.statusText = "正在中止任务…"
+		a.state.pushLogLocked("warn", fmt.Sprintf("[%s] 点击停止：中止当前任务 %s", source, id))
+		a.state.mu.Unlock()
+		a.pushStateToWeb()
+		if err := a.sendJSONL(map[string]any{
+			"type":        "response.cancel",
 			"event_id":    rand.Text(),
 			"response_id": id,
-		})
+		}); err != nil {
+			a.state.mu.Lock()
+			a.state.pushLogLocked("err", fmt.Sprintf("[%s] 中止任务失败，直接停止服务: %v", source, err))
+			a.state.mu.Unlock()
+			a.stopService()
+		}
+		return
 	}
+	if running {
+		a.state.mu.Lock()
+		a.state.pushLogLocked("warn", fmt.Sprintf("[%s] 点击停止：关闭当前服务连接", source))
+		a.state.mu.Unlock()
+		a.stopService()
+		return
+	}
+	a.state.mu.Lock()
+	a.state.pushLogLocked("", fmt.Sprintf("[%s] 当前无运行中的任务或服务", source))
+	a.state.mu.Unlock()
+	a.pushStateToWeb()
 }
 
 func (a *desktopApp) toggleMic() {
@@ -1178,7 +1248,7 @@ func hudWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		case "hud_mic":
 			a.toggleMic()
 		case "hud_stop":
-			a.stopActiveTask()
+			go a.stopActiveTask("hud")
 		case "hud_main":
 			a.setMainVisible(true)
 		case "hud_hide":
@@ -1268,6 +1338,16 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 	}()
 
 	enableDarkTitleBar(app.mainHwnd)
+	// Exclude the main console from screen capture so the VLM never sees or clicks SkyDrift's own UI buttons.
+	pSetWindowDisplayAffinity.Call(app.mainHwnd, wdaExcludeCap)
+	if logPath, err := uiLogPath(); err == nil {
+		clientLog.mu.Lock()
+		clientLog.path = logPath
+		clientLog.mu.Unlock()
+		app.state.mu.Lock()
+		app.state.pushLogLocked("", "日志文件: "+logPath)
+		app.state.mu.Unlock()
+	}
 	pSendMessageW.Call(app.mainHwnd, wmSetIcon, 0, app.iconOn)
 	pSendMessageW.Call(app.mainHwnd, wmSetIcon, 1, app.iconOn)
 
@@ -1347,7 +1427,7 @@ func (o Options) ServeDesktopApp(parent context.Context, mic, speak, autoStart b
 	_ = wv.Bind("goSetHUD", func(show bool) { app.setHUDVisible(show) })
 	_ = wv.Bind("goMinimizeToTray", func() { app.setMainVisible(false) })
 	_ = wv.Bind("goToggleMic", func() { app.toggleMic() })
-	_ = wv.Bind("goStopTask", func() { app.stopActiveTask() })
+	_ = wv.Bind("goStopTask", func() { go app.stopActiveTask("console") })
 	_ = wv.Bind("goSendCommand", func(text string) string {
 		if err := app.sendTextCommand(text); err != nil {
 			return err.Error()

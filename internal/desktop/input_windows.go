@@ -74,12 +74,25 @@ func (g guard) check(ctx context.Context) error {
 		}
 	}
 	cur := foreground()
-	if g.win.Handle == 0 || cur.Handle != g.win.Handle || cur.PID != g.win.PID || cursorMoved(cursor(), g.point) || bounds() != g.screen || w.GetAsyncKeyState(27)&-32767 != 0 {
-		return errors.New("desktop changed or interrupted")
+	if g.win.Handle == 0 {
+		return errors.New("desktop changed: no foreground window")
+	}
+	if cur.Handle != g.win.Handle || cur.PID != g.win.PID {
+		return fmt.Errorf("desktop changed: foreground (%q pid=%d -> %q pid=%d)", g.win.Title, g.win.PID, cur.Title, cur.PID)
+	}
+	curPt := cursor()
+	if cursorMoved(curPt, g.point) {
+		return fmt.Errorf("desktop changed: cursor moved (%d,%d -> %d,%d)", g.point.X, g.point.Y, curPt.X, curPt.Y)
+	}
+	if bounds() != g.screen {
+		return errors.New("desktop changed: display bounds changed")
+	}
+	if w.GetAsyncKeyState(27)&-32767 != 0 {
+		return errors.New("interrupted: Escape key pressed")
 	}
 	for _, k := range []int32{1, 2, 16, 17, 18, 91, 92} {
 		if w.GetAsyncKeyState(k) < 0 {
-			return errors.New("user input active")
+			return fmt.Errorf("user input active (vk=%d)", k)
 		}
 	}
 	return nil
