@@ -450,6 +450,10 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             worker.normalize_action('["click",[130,550]]'),
             '["click",130,550]',
         )
+        self.assertEqual(
+            worker.normalize_action('["draw"] [[[400, 450], [380, 420], [400, 450]]]'),
+            '["draw",[[[400,450],[380,420],[400,450]]]]',
+        )
         self.assertIsNone(worker.normalize_action('["unknown", 1]'))
         self.assertIsNone(worker.normalize_action("not json"))
 
@@ -461,4 +465,12 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             worker.choose_thinking("Foreground window: Desktop", "画一朵花"),
             ("draw", False, 1800),
+        )
+        loop_inst = (
+            "Foreground window: 无标题 - 画图\nActions already delivered to Windows:\n"
+            '["click",663,210]\n["click",533,212]\nInspect.'
+        )
+        self.assertEqual(
+            worker.choose_thinking(loop_inst, "画一个蓝色的飞机"),
+            ("recover", True, 1800),
         )

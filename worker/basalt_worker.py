@@ -75,16 +75,7 @@ def is_drawing_task(instruction, text):
     return bool(DRAW_GOAL.search(text or "") or PAINT_WINDOW.search(instruction or ""))
 
 
-def choose_thinking(instruction, text):
-    """Return (mode, enable_thinking, max_tokens). Zero overhead on normal commands."""
-    long_text = bool(LONG_TEXT_GOAL.search(text or ""))
-    drawing = is_drawing_task(instruction, text)
-    fast_limit = 1800 if drawing else (800 if long_text else 160)
-    if (
-        "The duplicate action was blocked." in instruction
-        or "Interrupted text:" in instruction
-    ):
-        return "recover", True, max(240, fast_limit)
+def delivered_history(instruction):
     history_lines = []
     marker = "Actions already delivered to Windows:\n"
     if marker in instruction:
@@ -95,10 +86,32 @@ def choose_thinking(instruction, text):
                 history_lines.append(s)
             else:
                 break
+    return history_lines
+
+
+def choose_thinking(instruction, text):
+    """Return (mode, enable_thinking, max_tokens). Zero overhead on normal commands."""
+    long_text = bool(LONG_TEXT_GOAL.search(text or ""))
+    drawing = is_drawing_task(instruction, text)
+    in_paint = bool(PAINT_WINDOW.search(instruction or ""))
+    fast_limit = 1800 if drawing else (800 if long_text else 160)
+    if (
+        "The duplicate action was blocked." in instruction
+        or "Interrupted text:" in instruction
+    ):
+        return "recover", True, max(240, fast_limit)
+    history_lines = delivered_history(instruction)
     # If the model just stalled with wait, engage bounded reasoning to pick a real move.
     if history_lines and '"wait"' in history_lines[-1]:
         return "recover", True, max(240, fast_limit)
     if drawing:
+        # Escalate to recovery reasoning if the model keeps clicking palette/toolbar controls without drawing.
+        if (
+            in_paint
+            and len(history_lines) >= 2
+            and all(h.startswith('["click"') for h in history_lines[-2:])
+        ):
+            return "recover", True, fast_limit
         return "draw", False, fast_limit
     if STRATEGIC_GOAL.search(text or ""):
         n = len(history_lines)
@@ -829,7 +842,25 @@ def normalize_action(raw):
             val = ["draw", recovered]
     if val is None:
         try:
-            val, _ = json.JSONDecoder().raw_decode(s)
+            val, end_idx = json.JSONDecoder().raw_decode(s)
+            # Recover ["draw"] [[[x,y],...]] where the model closed ["draw"] before emitting strokes.
+            if (
+                isinstance(val, list)
+                and len(val) == 1
+                and isinstance(val[0], str)
+                and val[0].strip().lower() == "draw"
+            ):
+                tail = s[end_idx:]
+                recovered = []
+                for m in re.finditer(stroke_re, tail):
+                    try:
+                        pts = json.loads(m.group(0))
+                    except ValueError:
+                        continue
+                    if isinstance(pts, list) and len(pts) >= 2:
+                        recovered.append(pts)
+                if recovered:
+                    val = ["draw", recovered]
         except ValueError:
             # Recover valid strokes from ["draw", ...] if the model mismatched a closing bracket or brace.
             if re.match(r'^[\[\{]\s*"draw"\s*[,:]', s):
@@ -1006,6 +1037,13 @@ async def generate(instruction, text, image, *, allow_thinking=True):
                 "When drawing subsequent colors, check the already-drawn center=(cx,cy) and bbox in history and align the new part directly to it without overlapping (for example, start the vertical green stem at x=cx, y=bottom_y of the petals and extend downward to y<=760 with left/right leaves—never shift x to the color swatch or draw leaves on top of the petals). "
                 'Use only 2 points for a straight line/stem (e.g. [[cx,y1],[cx,y2]]) and 6-10 points per curved petal or leaf; keep all coordinates strictly inside the white canvas (never reaching y=1000). When drawing stems and leaves in the same color, include BOTH the stem AND the leaves in one ["draw",[stem,leaf1,leaf2]] batch (or add the missing leaves on the next step); NEVER return ["done"] if any requested part (e.g. petals or leaves) is still missing from the canvas.'
             )
+            hist_lines = delivered_history(instruction)
+            if len(hist_lines) >= 2 and all(
+                h.startswith('["click"') for h in hist_lines[-2:]
+            ):
+                suffix += '\nSTOP clicking colors or toolbar buttons! You already clicked the palette multiple times. Immediately output ["draw",[[[x1,y1],[x2,y2],...]]] on the white canvas now.'
+            elif hist_lines and hist_lines[-1].startswith('["click"'):
+                suffix += '\nYou already clicked a color/tool in the previous step. Do NOT click the palette again—immediately output ["draw",[[[x1,y1],[x2,y2],...]]] on the white canvas now.'
         else:
             suffix += '\nThe user wants a drawing in Paint. Open Paint first with ["launch","paint"] unless another drawing app is already open; NEVER use ["annotate",...] for picture drawing.'
     truncated = False

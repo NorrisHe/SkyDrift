@@ -479,8 +479,9 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		state.History = append(state.History, histEntry)
 		state.History = state.History[max(0, len(state.History)-8):]
 		if action.Tool != "remember" && action.Tool != "annotate" && action.Tool != "clear" {
+			inPaint := strings.Contains(strings.ToLower(g.win.Title), "paint") || strings.Contains(g.win.Title, "画图")
 			deadline := lastActionAt.Add(120 * time.Millisecond)
-			if action.Tool == "draw" {
+			if action.Tool == "draw" || (inPaint && action.Tool == "click") {
 				deadline = lastActionAt.Add(160 * time.Millisecond)
 			}
 			if action.Tool == "launch" {
@@ -494,7 +495,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				case o.video.burst <- struct{}{}:
 				default:
 				}
-				if action.Tool != "draw" && action.Tool != "drag" && o.control != nil && pipe.shouldSpeculate(time.Now()) {
+				if action.Tool != "draw" && action.Tool != "drag" && !(inPaint && action.Tool == "click") && o.control != nil && pipe.shouldSpeculate(time.Now()) {
 					if err = waitUntil(ctx, lastActionAt.Add(40*time.Millisecond)); err != nil {
 						return "", err
 					}
