@@ -58,6 +58,7 @@ type encoder struct {
 	size       image.Point
 	outputSize uint32
 	index      int
+	nv12Buf    []byte
 }
 
 func (e *encoder) close() { e.transform.release(); mf("MFShutdown") }
@@ -171,19 +172,27 @@ func sample(size uint32, data []byte) (*object, error) {
 	return s, nil
 }
 
-func nv12(img *image.RGBA) []byte {
+func nv12Into(img *image.RGBA, buf []byte) []byte {
 	width, height := img.Rect.Dx(), img.Rect.Dy()
 	n := width * height
-	buf := make([]byte, n*3/2)
+	need := n * 3 / 2
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
 	for y := 0; y < height; y++ {
+		row := img.Pix[y*img.Stride:]
+		yOff := y * width
+		uvRow := (y & 1) == 0
+		uvOff := n + (y>>1)*width
 		for x := 0; x < width; x++ {
-			p := img.Pix[y*img.Stride+x*4:]
+			p := row[x*4:]
 			r, g, b := int(p[0]), int(p[1]), int(p[2])
-			buf[y*width+x] = byte(16 + ((66*r + 129*g + 25*b + 128) >> 8))
-			if (x|y)&1 == 0 {
-				off := n + y/2*width + x
-				buf[off] = byte(128 + ((-38*r - 74*g + 112*b + 128) >> 8))
-				buf[off+1] = byte(128 + ((112*r - 94*g - 18*b + 128) >> 8))
+			buf[yOff+x] = byte(16 + ((66*r + 129*g + 25*b + 128) >> 8))
+			if uvRow && (x&1) == 0 {
+				buf[uvOff+x] = byte(128 + ((-38*r - 74*g + 112*b + 128) >> 8))
+				buf[uvOff+x+1] = byte(128 + ((112*r - 94*g - 18*b + 128) >> 8))
 			}
 		}
 	}
@@ -194,8 +203,8 @@ func (e *encoder) encode(img *image.RGBA) ([]byte, int, error) {
 	if img.Rect.Size() != e.size {
 		return nil, 0, fmt.Errorf("video geometry changed")
 	}
-	data := nv12(img)
-	in, err := sample(uint32(len(data)), data)
+	e.nv12Buf = nv12Into(img, e.nv12Buf)
+	in, err := sample(uint32(len(e.nv12Buf)), e.nv12Buf)
 	if err != nil {
 		return nil, 0, err
 	}

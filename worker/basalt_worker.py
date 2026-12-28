@@ -22,6 +22,7 @@ app = FastAPI()
 client = httpx.AsyncClient(trust_env=False, timeout=45)
 ASR = "ws://127.0.0.1:18931/v1/realtime?intent=transcription"
 VLM = "http://127.0.0.1:18932/v1/chat/completions"
+VLM_VISION_WARM = "http://127.0.0.1:18932/v1/vision/warm"
 MAX_VLM_WIDTH = 896
 MAX_VLM_HEIGHT = 640
 VLM_JPEG_QUALITY = 82
@@ -46,6 +47,7 @@ Rules:
 - When asked to highlight, circle, point out, annotate, or explain UI on screen without clicking, use ["annotate",{...}] and ["clear"].
 - When a drawing app (e.g. Paint / 画图) is open or the user asks to draw a picture on a canvas, NEVER use ["annotate",...]; draw directly on the canvas with ["draw",[[[x1,y1],[x2,y2],...],...]] or ["drag",[[x1,y1],[x2,y2],...]].
 - Repeated spoken words for emphasis (e.g. "返回，返回") mean a single action.
+- For grid or board games on a blank board, prefer opening near the center rather than corners or outer edges.
 - For searches, join spoken initials into the conventional product spelling. Verify the search result and open the matching page before declaring success."""
 log = logging.getLogger("uvicorn.error")
 frames = {}
@@ -65,7 +67,10 @@ last_task_text = ""
 last_task_at = 0.0
 audio_lock = asyncio.Lock()
 warm_lock = asyncio.Lock()
+vit_warm_lock = asyncio.Lock()
 last_warm = None
+last_vit_warm = None
+vit_warm_supported = True
 
 STRATEGIC_GOAL = re.compile(
     r"(?i)\b(?:play|game|strategy|plan|solve|compare|win|beat|optimize)\b"
@@ -280,6 +285,7 @@ class Video(BaseModel):
     stamp: int = 0
     stream_id: str = Field(pattern="^[a-f0-9]{32}$")
     units: list[str] = Field(min_length=2, max_length=32)
+    vit_only: bool = False
 
 
 class Turn(Audio):
@@ -653,6 +659,17 @@ def image_digest(image):
 
 
 def _make_thumb(im):
+    arr = np.asarray(im)
+    if arr.ndim == 3 and arr.shape[0] >= 40 and arr.shape[1] >= 64:
+        ys = np.linspace(0, arr.shape[0] - 1, 40, dtype=np.intp)
+        xs = np.linspace(0, arr.shape[1] - 1, 64, dtype=np.intp)
+        sub = arr[np.ix_(ys, xs)]
+        gray = (
+            77 * sub[:, :, 0].astype(np.int32)
+            + 150 * sub[:, :, 1].astype(np.int32)
+            + 29 * sub[:, :, 2].astype(np.int32)
+        ) >> 8
+        return gray.astype(np.int16)
     return np.asarray(
         im.convert("L").resize((64, 40), Image.Resampling.BILINEAR), dtype=np.int16
     )
@@ -722,6 +739,30 @@ def note_frame_usage(stream_id, digest):
         )
 
 
+async def warm_vision(image, key):
+    """Overlap basalt-vision ViT encoding with client settle + UIA without touching basalt-moe."""
+    global last_vit_warm, vit_warm_supported
+    if not vit_warm_supported or last_vit_warm == key or vit_warm_lock.locked():
+        return False
+    async with vit_warm_lock:
+        if not vit_warm_supported or last_vit_warm == key:
+            return False
+        try:
+            r = await client.post(
+                VLM_VISION_WARM,
+                json={"image_url": image["image_url"]["url"]},
+                timeout=2.0,
+            )
+            if r.status_code == 200:
+                last_vit_warm = key
+                return True
+            if r.status_code in (404, 405, 501):
+                vit_warm_supported = False
+        except httpx.HTTPError:
+            pass
+    return False
+
+
 @app.post("/preencode")
 async def warm(a: Video):
     global last_warm
@@ -729,6 +770,16 @@ async def warm(a: Video):
     image = await asyncio.to_thread(picture, a)
     key = image_digest(image)
     put_bounded(frames, a.stream_id, (a.stamp, key, image), 4)
+    if a.vit_only:
+        hit = await warm_vision(image, key)
+        if hit:
+            log.info(
+                "vit-warm stream=%s stamp=%d ms=%.0f",
+                a.stream_id[:8],
+                a.stamp,
+                (time.monotonic() - t0) * 1000,
+            )
+        return {"vit_warm": hit}
     now = time.monotonic()
     if active_actions > 0 or (now - last_action_done) < 1.5 or warm_lock.locked():
         return {"busy": True}

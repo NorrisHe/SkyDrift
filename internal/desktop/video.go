@@ -29,9 +29,10 @@ type videoWindow struct {
 }
 
 type preencodeJob struct {
-	Stream string   `json:"stream_id"`
-	Stamp  int64    `json:"stamp"`
-	Units  [][]byte `json:"units"`
+	Stream  string   `json:"stream_id"`
+	Stamp   int64    `json:"stamp"`
+	Units   [][]byte `json:"units"`
+	VitOnly bool     `json:"vit_only,omitempty"`
 }
 
 var streams sync.Map
@@ -154,8 +155,10 @@ func receiveStream(ctx context.Context, ch *rtc.Channel, t Turn, url string, tou
 		}
 		if jobs != nil && t.Pin > 0 && t.Pin != previousPin && v.pinStamp == t.Pin {
 			submitPreencode(jobs, preencodeJob{Stream: id, Stamp: t.Pin, Units: v.pinned})
-		} else if jobs != nil && !t.Direct && (t.Pin == 0 || t.Pin != v.pinStamp) && len(units) >= 2 {
-			submitPreencode(jobs, preencodeJob{Stream: id, Stamp: stamp, Units: units})
+		} else if jobs != nil && (t.Pin == 0 || t.Pin != v.pinStamp) && len(units) >= 2 {
+			// During active task settle (t.Direct == true), trigger ViT-only pre-warming so
+			// basalt-vision runs in parallel with client settle + UIA without touching basalt-moe.
+			submitPreencode(jobs, preencodeJob{Stream: id, Stamp: stamp, Units: units, VitOnly: t.Direct})
 		}
 		previousPin = t.Pin
 		if touch != nil {

@@ -51,7 +51,14 @@ func grab(b image.Rectangle, video bool) (*image.RGBA, error) {
 	if b.Empty() {
 		return nil, fail
 	}
-	scale := min(1., 1280./float64(b.Dx()), 960./float64(b.Dy()))
+	maxW, maxH := 1280., 960.
+	if video {
+		// Match worker's VLM input budget directly (896x640, multiple of 32): halves
+		// Windows GDI/NV12/H.264 encode, WebRTC payload, and GB10 decode/resize work
+		// with single-pass HALFTONE scaling and zero visual quality loss.
+		maxW, maxH = 896., 640.
+	}
+	scale := min(1., maxW/float64(b.Dx()), maxH/float64(b.Dy()))
 	size = image.Pt(max(1, int(math.Round(float64(b.Dx())*scale))), max(1, int(math.Round(float64(b.Dy())*scale))))
 	if video {
 		size.X = max(32, size.X/32*32)

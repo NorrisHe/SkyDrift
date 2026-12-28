@@ -16,16 +16,18 @@ Low-latency voice and vision agent for Windows desktops.
 
 ## Latency & Scheduling Optimizations
 
-- **KCP + Pion WebRTC Transport**: Fast private-network signaling over KCP paired with ordered WebRTC data channels, server-side H.264 frame buffering, and LRU peer eviction in the gateway.
-- **Continuous H.264 Stream + Tile SSIM Reuse**: Hardware-accelerated Windows Media Foundation H.264 screen encoding combined with grid SSIM comparison (`>= 0.99` per tile) to reuse unchanged visual prefills across turns.
-- **Speech-Time Speculative Vision Prefill & Adaptive Backoff**: `/preencode` warms the visual prefix while the user is still speaking, with cooldown and animated-scene backoff (`15s` after consecutive invalidations) to avoid GPU contention on games and videos.
-- **System-Prompt KV Pinning & Dedicated Vision Sidecar**: Hoists the static desktop schema into `SYSTEM` so Basalt (`--prompt-cache-root 128`) pins and reuses the entire system prefix (~740 tokens) across brand-new screenshots and `/intent` requests, while `--vision 0` runs a persistent GPU `basalt-vision` sidecar alongside adaptive `896x640` frame scaling (`~66ms` vision encode vs `~207ms` with `--vision dynamic`).
+- **KCP + Pion WebRTC Transport**: Fast private-network signaling over tuned KCP (`5ms` nodelay interval, `128` send/receive windows) paired with ordered WebRTC data channels (`64 KiB` chunk framing, `4 MiB` SCTP receive buffer, `sync.Pool` zero-copy frame buffers), server-side H.264 frame buffering, and LRU peer eviction in the gateway.
+- **Native `896x640` H.264 Stream + Tile SSIM Reuse**: Direct Windows capture scaling to the VLM's `896x640` budget (reusable NV12 buffer, hardware-accelerated Media Foundation H.264 encoding, eliminating redundant server-side resizing) combined with grid SSIM comparison (`>= 0.99` per tile) to reuse unchanged visual prefills across turns.
+- **Speech-Time Speculative Prefill & 2D ViT-Only Pre-Warming**: `/preencode` warms the visual prefix during speech with animated-scene backoff (`15s`), and after each desktop action asynchronously pre-warms `basalt-vision` via `POST /v1/vision/warm` (backed by `/dev/shm` tmpfs) so fresh screenshots hit the vision cache in `~3ms` (`media_ms`) without blocking `basalt-moe`.
+- **System-Prompt KV Pinning & Dedicated Vision Sidecar**: Hoists the static desktop schema into `SYSTEM` so Basalt (`--prompt-cache-root 128`) pins and reuses the entire system prefix (~740 tokens) across brand-new screenshots and `/intent` requests, while `--vision 0` runs a persistent GPU `basalt-vision` sidecar.
 - **Post-Action Burst Frame Reuse & Perceptual Ahead Pipelining**: Reuses freshly arrived post-action H.264 frames directly, matches speculative `Ahead` frames via fast `64x40` block perceptual similarity (tolerating caret blinks and H.264 drift while rejecting real UI changes), bounds stateless UIA tree walks to `25ms` (`depth <= 8`), and adaptively backs off on animated streams.
 - **Compact Action Grammar & Resilient Parsing**: Short JSON-array action primitives (`click`, `double`, `right`, `drag`, `draw`, `type`, `key`, `scroll`, `launch`, `remember`, `wait`, `annotate`, `clear`, `refused`, `failed`, `done`) minimize decoding tokens compared to verbose tool-call schemas, with Catmull-Rom multi-stroke curve smoothing for drawing apps, worker-side format normalization, and rejected-raw logging.
 - **Context-Aware Two-Brain Intent Gating (`/intent`) & Zero-Latency Shortcuts**: Fast-paths unmistakable imperative desktop commands, `PAUSE`/`CANCEL`/`RESUME`/`BACKCHANNEL`, and Step-1 zero-coordinate actions (e.g. app launches, scroll, back, undo, save, clear annotations) in `<1ms` without waking the VLM, while routing ambiguous follow-ups (e.g. `"第一个用户"`) and chatter through the prefix-cached Qwen4 classifier conditioned on 30 seconds of task context.
 - **Adaptive Thinking & Long-Text Budget**: Fast non-thinking path for routine clicks and guarded `listen-ahead`, selective reasoning for complex steps, expanded token budgets (`800` tokens + truncation retry) for long-form writing, and `Ctrl+H` Find & Replace guidance.
 - **Direct Text Goal Path**: Typed commands bypass SAPI-to-ASR audio roundtrips and go straight to planning.
-- **Optional Basalt MoE Routing Patch**: Lowers MoE GPU routing thresholds (`FP4_MIN_TOKENS` and `g_stream_all_min` from 1024/2048 to 256) to prevent CPU fallback on typical desktop prefill lengths.
+- **Optional Basalt CUDA Operator Fusion & MoE Routing Patches (`worker/patch_basalt_vision.py`, `worker/patch_basalt_moe.py`)**:
+  - **Vision Encoder Fusion**: Smem-union `cp.async` + `ldmatrix` FlashAttention (`BK=64`, 22.5 KB smem for 4 blocks/SM), cuBLASLt fused `W_up + bias + GELU -> BF16`, FP32-residual `W_o`/`W_down` accumulation + fused 128-bit `float4` bias+LayerNorm, vectorized `float4`/`uint2` FP32 QKV+RoPE epilogue, and `POST /v1/vision/warm` sidecar pre-warming (`63.96 -> 46.58ms` GPU/frame, `cos=0.999966`).
+  - **MoE Routing & QSA Post-Attention Fusion**: Lowers MoE GPU routing thresholds (`FP4_MIN_TOKENS` and `g_stream_all_min` from 1024/2048 to 256) and fuses `fwht256` + QSA gate + `Q8_1` quantization into a single register-only warp kernel (`fwht256_gate_q8_1_kernel`, bit-identical greedy parity, `-2,340` launches per 32-token decode).
 
 ## Architecture
 
@@ -72,15 +74,21 @@ python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 189
 ./bin/gateway --ip "$GATEWAY_IP" --peer "$DESKTOP_IP"
 ```
 
-#### Optional: Basalt MoE routing patch
+#### Optional: Basalt CUDA operator fusion & MoE routing patches
 
-Stock Basalt works out of the box, but its default MoE thresholds (`FP4_MIN_TOKENS=1024`, `g_stream_all_min=2048`) fall back to CPU routing on typical SkyDrift prefill lengths. From a built Basalt CUDA 13 Release checkout at revision `03718b9a0848be2d71a2899b89dfb80c096b8758`, run:
+Stock Basalt works out of the box, but its default MoE thresholds (`FP4_MIN_TOKENS=1024`, `g_stream_all_min=2048`) fall back to CPU routing on typical SkyDrift prefill lengths, and `basalt-vision` leaves substantial GPU time in unfused epilogues. From a built Basalt CUDA 13 Release checkout at revision `03718b9a0848be2d71a2899b89dfb80c096b8758`, run:
 
 ```bash
+# 1) Build isolated MoE binary with GPU routing thresholds=256 + fused QSA fwht256/gate/q8_1 kernel
 python3 /path/to/SkyDrift/worker/patch_basalt_moe.py
+
+# 2) Patch & build fused basalt-vision (+ optional /v1/vision/warm HTTP route via --serve-warm-only)
+python3 /path/to/SkyDrift/worker/patch_basalt_vision.py --basalt-root /path/to/basalt-src
+cmake --build /path/to/basalt-src/build --target basalt-vision -j $(nproc)
+python3 /path/to/SkyDrift/worker/patch_basalt_vision.py --basalt-root /path/to/basalt-src --serve-warm-only
 ```
 
-This lowers both thresholds to `256` and links an isolated `bin/basalt-skydrift` binary without touching the stock `bin/basalt` or source tree. Launch `bin/basalt-skydrift` with the exact same `serve` arguments.
+Launch the resulting binary with the same `serve` arguments (set `TMPDIR=/dev/shm/basalt-vis` for RAM-backed vision IPC).
 
 ### 2. Windows desktop client
 

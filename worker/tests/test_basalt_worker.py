@@ -46,6 +46,8 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         worker.last_task_text = ""
         worker.last_task_at = 0.0
         worker.last_warm = None
+        worker.last_vit_warm = None
+        worker.vit_warm_supported = True
 
     def test_confirmation_detects_screen_changes(self):
         a = worker.VideoTurn(
@@ -590,3 +592,21 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(worker.frames_similar(da, db))
         self.assertFalse(worker.frames_similar(da, dc))
+
+    async def test_preencode_vit_only_warms_vision_without_vlm_chat(self):
+        pixels = np.full((544, 896, 3), 180, dtype=np.uint8)
+        req = worker.Video(
+            stream_id="a" * 32, units=["a", "b"], stamp=100, vit_only=True
+        )
+        worker.active_actions = 1
+        with (
+            patch.object(worker, "decode_pair", return_value=[pixels]),
+            patch.object(worker, "chat", AsyncMock()) as mock_chat,
+            patch.object(
+                worker, "warm_vision", AsyncMock(return_value=True)
+            ) as mock_warm,
+        ):
+            res = await worker.warm(req)
+        self.assertEqual(res, {"vit_warm": True})
+        mock_warm.assert_awaited_once()
+        mock_chat.assert_not_awaited()

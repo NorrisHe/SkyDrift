@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -40,6 +41,7 @@ func OpenChannel(ctx context.Context, ip net.IP, link *Link, client bool) (*Chan
 	s.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	s.SetIncludeLoopbackCandidate(true)
 	s.SetIPFilter(ip.Equal)
+	s.SetSCTPMaxReceiveBufferSize(4 << 20)
 	s.DetachDataChannels()
 	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(s)).NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -129,7 +131,11 @@ func OpenChannel(ctx context.Context, ip net.IP, link *Link, client bool) (*Chan
 }
 
 const maxTurn = 10 << 20
-const chunk = 16 << 10
+const chunk = 64 << 10
+
+var chunkPool = sync.Pool{
+	New: func() any { return new([chunk]byte) },
+}
 
 func (c *Channel) Send(v any) error {
 	data, err := json.Marshal(v)
@@ -139,23 +145,35 @@ func (c *Channel) Send(v any) error {
 	if len(data) > maxTurn {
 		return errors.New("turn too large")
 	}
-	packet := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
-	packet = append(packet, data...)
-	for len(packet) > 0 {
-		n := min(len(packet), chunk)
-		sent, err := c.stream.Write(packet[:n])
+	buf := chunkPool.Get().(*[chunk]byte)
+	defer chunkPool.Put(buf)
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(data)))
+	first := min(len(data), chunk-4)
+	copy(buf[4:4+first], data[:first])
+	sent, err := c.stream.Write(buf[:4+first])
+	if err != nil {
+		return err
+	}
+	if sent != 4+first {
+		return io.ErrShortWrite
+	}
+	rem := data[first:]
+	for len(rem) > 0 {
+		n := min(len(rem), chunk)
+		sent, err := c.stream.Write(rem[:n])
 		if err != nil {
 			return err
 		}
 		if sent != n {
 			return io.ErrShortWrite
 		}
-		packet = packet[n:]
+		rem = rem[n:]
 	}
 	return nil
 }
 func (c *Channel) Receive(v any) error {
-	var part [chunk]byte
+	part := chunkPool.Get().(*[chunk]byte)
+	defer chunkPool.Put(part)
 	n, err := c.stream.Read(part[:])
 	if err != nil {
 		return err
@@ -166,6 +184,9 @@ func (c *Channel) Receive(v any) error {
 	size := int(binary.BigEndian.Uint32(part[:4]))
 	if size <= 0 || size > maxTurn || n-4 > size {
 		return errors.New("invalid turn size")
+	}
+	if n-4 == size {
+		return json.Unmarshal(part[4:n], v)
 	}
 	b := make([]byte, size)
 	off := copy(b, part[4:n])

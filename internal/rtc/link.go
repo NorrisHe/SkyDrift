@@ -31,7 +31,9 @@ type Link struct{ net.Conn }
 func Wrap(c net.Conn) *Link {
 	if u, ok := c.(*kcp.UDPSession); ok {
 		u.SetStreamMode(true)
-		u.SetNoDelay(1, 10, 2, 0)
+		// 5 ms polling interval with congestion backoff disabled for low-jitter Tailscale/LAN signaling.
+		u.SetNoDelay(1, 5, 2, 1)
+		u.SetWindowSize(128, 128)
 		u.SetACKNoDelay(true)
 	}
 	return &Link{c}
