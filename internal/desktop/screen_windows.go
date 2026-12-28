@@ -259,6 +259,11 @@ func (u *ui) inspect(win window, p *image.Point, activate bool) error {
 	return nil
 }
 
+func (u *ui) invalidate() {
+	u.lastTree = ""
+	u.lastAt = time.Time{}
+}
+
 func (u *ui) snapshot(win window, b image.Rectangle) string {
 	var text strings.Builder
 	var focused *w.IUIAutomationElement
@@ -270,11 +275,10 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 		}
 	}
 	now := time.Now()
-	ttl := 250 * time.Millisecond
-	if strings.Contains(strings.ToLower(win.Title), "paint") || strings.Contains(win.Title, "画图") {
-		ttl = 1500 * time.Millisecond
-	}
-	if u.lastTree != "" && u.lastHandle == win.Handle && u.lastTitle == win.Title && u.lastBounds == b && now.Sub(u.lastAt) < ttl {
+	isPaint := strings.Contains(strings.ToLower(win.Title), "paint") || strings.Contains(win.Title, "画图")
+	// Only reuse cached ribbon controls on Paint (invalidated on clicks/keys/scrolls);
+	// browsers and general apps always walk fresh controls within the 25ms budget.
+	if isPaint && u.lastTree != "" && u.lastHandle == win.Handle && u.lastTitle == win.Title && u.lastBounds == b && now.Sub(u.lastAt) < 1500*time.Millisecond {
 		text.WriteString(u.lastTree)
 		return text.String()
 	}
@@ -314,7 +318,11 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 		}
 	}
 	walk(root, 0)
-	u.lastHandle, u.lastTitle, u.lastBounds, u.lastAt, u.lastTree = win.Handle, win.Title, b, now, tree.String()
-	text.WriteString(u.lastTree)
+	if isPaint {
+		u.lastHandle, u.lastTitle, u.lastBounds, u.lastAt, u.lastTree = win.Handle, win.Title, b, now, tree.String()
+	} else {
+		u.invalidate()
+	}
+	text.WriteString(tree.String())
 	return text.String()
 }
