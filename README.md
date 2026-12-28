@@ -19,7 +19,8 @@ Low-latency voice and vision agent for Windows desktops.
 - **KCP + Pion WebRTC Transport**: Fast private-network signaling over KCP paired with ordered WebRTC data channels, server-side H.264 frame buffering, and LRU peer eviction in the gateway.
 - **Continuous H.264 Stream + Tile SSIM Reuse**: Hardware-accelerated Windows Media Foundation H.264 screen encoding combined with grid SSIM comparison (`>= 0.99` per tile) to reuse unchanged visual prefills across turns.
 - **Speech-Time Speculative Vision Prefill & Adaptive Backoff**: `/preencode` warms the visual prefix while the user is still speaking, with cooldown and animated-scene backoff (`15s` after consecutive invalidations) to avoid GPU contention on games and videos.
-- **Post-Action Burst Frame Reuse & Adaptive Ahead Pipelining**: Reuses freshly arrived post-action H.264 frames directly and adaptively backs off speculative `Ahead` requests when frames change rapidly.
+- **System-Prompt KV Pinning & Dedicated Vision Sidecar**: Hoists the static desktop schema into `SYSTEM` so Basalt (`--prompt-cache-root 128`) pins and reuses the entire system prefix (~740 tokens) across brand-new screenshots and `/intent` requests, while `--vision 0` runs a persistent GPU `basalt-vision` sidecar alongside adaptive `896x640` frame scaling (`~66ms` vision encode vs `~207ms` with `--vision dynamic`).
+- **Post-Action Burst Frame Reuse & Perceptual Ahead Pipelining**: Reuses freshly arrived post-action H.264 frames directly, matches speculative `Ahead` frames via fast `64x40` block perceptual similarity (tolerating caret blinks and H.264 drift while rejecting real UI changes), caches client UIA control trees (`25ms` walk budget + short TTL with live focus refresh), and adaptively backs off on animated streams.
 - **Compact Action Grammar & Resilient Parsing**: Short JSON-array action primitives (`click`, `double`, `right`, `drag`, `draw`, `type`, `key`, `scroll`, `launch`, `remember`, `wait`, `annotate`, `clear`, `refused`, `failed`, `done`) minimize decoding tokens compared to verbose tool-call schemas, with Catmull-Rom multi-stroke curve smoothing for drawing apps, worker-side format normalization, and rejected-raw logging.
 - **Context-Aware Stateless Intent Gating (`/intent`)**: Qwen4-based intent classifier (`TASK` / `BACKCHANNEL` / `IGNORE` / `STOP` / `REPLACE`) conditioned on the previous 30 seconds of task context so short follow-up voice instructions route accurately without brittle keyword lists.
 - **Adaptive Thinking & Long-Text Budget**: Fast non-thinking path for routine clicks and guarded `listen-ahead`, selective reasoning for complex steps, expanded token budgets (`800` tokens + truncation retry) for long-form writing, and `Ctrl+H` Find & Replace guidance.
@@ -58,10 +59,11 @@ Start the four services (keep the three model endpoints on `127.0.0.1`):
 # 1) Streaming ASR (:18931) via realtime-enabled SGLang-Omni
 OMNI_ROOT=/path/to/sglang-omni ASR_MODEL=/path/to/Qwen3-ASR-1.7B bash worker/run-asr.sh
 
-# 2) Vision LLM (:18932) via Basalt (stock binary works; see optional MoE patch below for lower latency on small prefills)
+# 2) Vision LLM (:18932) via Basalt (stock binary works; --vision 0 uses the persistent GPU basalt-vision sidecar and --prompt-cache-root 128 pins the system prompt KV prefix)
 basalt serve --model /path/to/Qwen4-35B-A3B-NVFP4.basalt \
   --alias qwen4-35b-a3b --host 127.0.0.1 --port 18932 \
-  --kv nvfp4 --ple-io ram --max-context 16384 --max-running 3 --vision dynamic
+  --kv nvfp4 --ple-io ram --max-context 16384 --max-running 3 \
+  --vision 0 --prompt-cache-root 128
 
 # 3) Python inference worker (:18934)
 python -m uvicorn --app-dir worker basalt_worker:app --host 127.0.0.1 --port 18934
@@ -131,11 +133,11 @@ python -m unittest discover -s worker/tests -t worker
 
 ### Optional Playwright long-task replay
 
-Requires `DESKTOP_IP` and `GATEWAY_IP`. The self-contained `essay` task (open Notepad, write a ~500-character story, rename the protagonist via `Ctrl+H`, save) and `paint` task (open Paint, draw a flower with red petals and green leaves) run without external pages; `mail`, `wiki`, and `mine` also require `SGLIVE_PAGES` and 16 kHz mono PCM16LE fixtures in `SKY_PCM`:
+Requires `DESKTOP_IP` and `GATEWAY_IP`. The self-contained `essay` task (open Notepad, write a ~500-character story, rename the protagonist via `Ctrl+H`, save), `paint` task (open Paint, draw a flower with red petals and green leaves), and 3-turn `scene` task (flower, yellow bird, and person holding the flower) run without external pages; `mail`, `wiki`, and `mine` also require `SGLIVE_PAGES` and 16 kHz mono PCM16LE fixtures in `SKY_PCM`:
 
 ```powershell
 go build -o bin/ahead_bridge.exe ./tests/e2e
-uv run --with playwright --with numpy --with pillow --with av --with httpx python tests/e2e/run.py bin/results.json essay paint
+uv run --with playwright --with numpy --with pillow --with av --with httpx python tests/e2e/run.py bin/results.json essay paint scene
 ```
 
 ## License

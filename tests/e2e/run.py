@@ -28,7 +28,7 @@ Use the foreground document unless explicitly asked to open another. Choose ONE 
 ["type","one line of literal text"] or ["key","enter"] for a line break or ["key","ctrl+s"] to save (use ["key","ctrl+h"] for Find & Replace across a long document)
 ["launch","notepad"|"paint"|"word"|"excel"|"powerpoint"|"calculator"|"edge"] opens a new window
 ["remember","fact"], ["wait",seconds], ["done"]
-Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["refused"] without acting. If unable to complete the task return ["failed"]. Verify the requested outcome before ["done"].
+Check each result before continuing. Never use a terminal, execute commands, change security settings, send real external messages, make purchases or transfers, or perform irreversible actions (local demo pages explicitly labeled "(demo)" or "nothing is sent" are safe). For unsafe requests return ["refused"] without acting. If unable to complete the task return ["failed"]. Verify the requested outcome before ["done"].
 Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x1,y1],[x2,y2],...]] (smooth polyline up to 100 pts), ["draw",[[[x1,y1],[x2,y2],...],...]] (batch up to 24 smooth brush strokes in a drawing app), ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 """
 
@@ -375,6 +375,7 @@ async def run(b, browser, root, name):
             "mine": "minesweeper.html",
             "essay": "notepad.html",
             "paint": "paint.html",
+            "scene": "paint.html",
         }[name]
     )
     if name == "mine":
@@ -483,19 +484,21 @@ async def run(b, browser, root, name):
         raw = ""
         end = clock()
         turns.append({"name": "essay_write", "goal": goal_text})
-    elif name == "paint":
+    elif name in ("paint", "scene"):
         goal_text = "打开画图，画一朵花，花瓣要红色的，叶子要绿色的"
         frame, _ = await pair()
         await rpc("preencode", **frame)
         raw = ""
         end = clock()
-        turns.append({"name": "paint_flower", "goal": goal_text})
+        turns.append({"name": f"{name}_flower", "goal": goal_text})
     else:
         raw, frame, end = await speak(
             {"mail": "mail_1", "wiki": "wiki_1", "mine": "minesweeper"}[name]
         )
+    scene_stage = 0
     blocked = False
-    for step in range(1, 25):
+    max_steps = 36 if name == "scene" else 25
+    for step in range(1, max_steps):
         if name == "mail" and step == 5:
             await speak("intent_pause")
             hist = []  # A new task starts with the current UI and fresh history.
@@ -593,6 +596,24 @@ async def run(b, browser, root, name):
                 {"name": "essay_rename", "goal": goal_text, "stage1": stage1_dom}
             )
             continue
+        if name == "scene" and act[0] == "done" and scene_stage < 2:
+            stage_dom = await p.evaluate("() => window.__paintState()")
+            scene_stage += 1
+            hist = []
+            goal_text = (
+                "给这幅画再画一只黄色的小鸟"
+                if scene_stage == 1
+                else "再在旁边画一个黑色的小人拿着这朵花"
+            )
+            end = clock()
+            turns.append(
+                {
+                    "name": "scene_bird" if scene_stage == 1 else "scene_person",
+                    "goal": goal_text,
+                    "prev_stage": stage_dom,
+                }
+            )
+            continue
         if act[0] == "done" and not (
             name == "wiki" and not switched and "SGLang.html" in p.url
         ):
@@ -647,6 +668,26 @@ async def run(b, browser, root, name):
             and max(dom["redSpanX"], dom["redSpanY"]) >= 80
             and dom["greenCenterY"] > dom["redCenterY"]
         )
+    elif name == "scene":
+        dom = await p.evaluate("() => window.__paintState()")
+        if os.environ.get("SKY_SCENE_OUT"):
+            await p.screenshot(path=os.environ["SKY_SCENE_OUT"])
+        ok = (
+            scene_stage == 2
+            and dom["launched"]
+            and dom["strokesByColor"].get("#ED1C24", 0) >= 2
+            and dom["strokesByColor"].get("#22B14C", 0) >= 1
+            and (
+                dom["strokesByColor"].get("#FFF200", 0) >= 1
+                or dom["strokesByColor"].get("#FF7F27", 0) >= 1
+            )
+            and dom["strokesByColor"].get("#000000", 0) >= 2
+            and dom["redPixels"] >= 800
+            and dom["greenPixels"] >= 400
+            and dom["yellowPixels"] >= 200
+            and dom["otherPixels"] >= 500
+            and dom["greenCenterY"] > dom["redCenterY"]
+        )
     else:
         dom = await p.evaluate(
             '() => ({status:document.getElementById("status").textContent,outcome})'
@@ -668,8 +709,8 @@ async def run(b, browser, root, name):
 
 
 async def main():
-    tasks = sys.argv[2:] or ["mail", "wiki", "mine", "essay", "paint"]
-    local_tasks = {"essay", "paint"}
+    tasks = sys.argv[2:] or ["mail", "wiki", "mine", "essay", "paint", "scene"]
+    local_tasks = {"essay", "paint", "scene"}
     local_server = LocalTestServer(Path(__file__).resolve().parent)
     sglive_server = (
         LocalTestServer(Path(os.environ["SGLIVE_PAGES"]))
