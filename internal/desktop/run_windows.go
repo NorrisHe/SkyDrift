@@ -474,7 +474,7 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 					maxX, maxY = max(maxX, p.X), max(maxY, p.Y)
 				}
 			}
-			histEntry = fmt.Sprintf(`["draw","%d strokes (%d pts) bbox=(%d,%d)-(%d,%d)"]`, len(action.Strokes), totalPts, minX, minY, maxX, maxY)
+			histEntry = fmt.Sprintf(`["draw","%d strokes (%d pts) center=(%d,%d) bbox=(%d,%d)-(%d,%d)"]`, len(action.Strokes), totalPts, (minX+maxX)/2, (minY+maxY)/2, minX, minY, maxX, maxY)
 		}
 		state.History = append(state.History, histEntry)
 		state.History = state.History[max(0, len(state.History)-8):]

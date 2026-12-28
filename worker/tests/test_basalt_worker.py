@@ -441,6 +441,12 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             '["draw",[[[400,400],[450,350],[500,400]]]]',
         )
         self.assertEqual(
+            worker.normalize_action(
+                "[[500,420],[465,395],[500,320]],[[545,445],[605,385],[545,445]]"
+            ),
+            '["draw",[[[500,420],[465,395],[500,320]],[[545,445],[605,385],[545,445]]]]',
+        )
+        self.assertEqual(
             worker.normalize_action('["click",[130,550]]'),
             '["click",130,550]',
         )

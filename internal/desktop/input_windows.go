@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -374,20 +375,20 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 				}
 				smooth := smoothStroke(path)
 				first := smooth[0]
-				if ok, _ := w.SetCursorPos(int32(first.X), int32(first.Y)); ok == 0 {
-					return errors.New("pointer blocked")
+				if err := sendMouse(first, 0); err != nil {
+					return err
 				}
-				g.point = first
-				time.Sleep(10 * time.Millisecond)
+				g.point = cursor()
+				time.Sleep(15 * time.Millisecond)
 				if err := g.check(ctx); err != nil {
 					return err
 				}
 				if err := g.stroke(ctx, smooth, w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP); err != nil {
 					return err
 				}
-				g.point = smooth[len(smooth)-1]
+				g.point = cursor()
 				if si+1 < len(physStrokes) {
-					time.Sleep(18 * time.Millisecond)
+					time.Sleep(20 * time.Millisecond)
 				}
 			}
 			return nil
@@ -407,10 +408,11 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 				return err
 			}
 			first := path[0]
-			if ok, _ := w.SetCursorPos(int32(first.X), int32(first.Y)); ok == 0 {
-				return errors.New("pointer blocked")
+			if err := sendMouse(first, 0); err != nil {
+				return err
 			}
-			g.point = first
+			g.point = cursor()
+			time.Sleep(15 * time.Millisecond)
 			down, up := w.MOUSEEVENTF_LEFTDOWN, w.MOUSEEVENTF_LEFTUP
 			if a.Tool == "right" {
 				down, up = w.MOUSEEVENTF_RIGHTDOWN, w.MOUSEEVENTF_RIGHTUP
@@ -438,13 +440,40 @@ func (g guard) execute(ctx context.Context, u *ui, a Action, size image.Point, k
 	return invalid
 }
 
+// sendMouse injects an OS-level absolute pointer event via SendInput so WinUI 3
+// / DirectInk apps (such as Windows 11 Paint) receive genuine hover, click, and
+// stroke input after interacting with ribbon controls.
+func sendMouse(pt image.Point, flags w.MOUSE_EVENT_FLAGS) error {
+	vx := int(w.GetSystemMetrics(w.SM_XVIRTUALSCREEN))
+	vy := int(w.GetSystemMetrics(w.SM_YVIRTUALSCREEN))
+	vw := max(1, int(w.GetSystemMetrics(w.SM_CXVIRTUALSCREEN)))
+	vh := max(1, int(w.GetSystemMetrics(w.SM_CYVIRTUALSCREEN)))
+	dx := int32(math.Round(float64(pt.X-vx) * 65535.0 / float64(max(1, vw-1))))
+	dy := int32(math.Round(float64(pt.Y-vy) * 65535.0 / float64(max(1, vh-1))))
+	e := w.INPUT{Type_: w.INPUT_MOUSE}
+	*e.Mi() = w.MOUSEINPUT{
+		Dx:      dx,
+		Dy:      dy,
+		DwFlags: flags | w.MOUSEEVENTF_MOVE | w.MOUSEEVENTF_ABSOLUTE | w.MOUSEEVENTF_VIRTUALDESK,
+	}
+	if n, _ := w.SendInput(1, &e, int32(unsafe.Sizeof(e))); n != 1 {
+		return errors.New("pointer blocked")
+	}
+	return nil
+}
+
 func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_EVENT_FLAGS) error {
-	w.Mouse_event(down, 0, 0, 0, 0)
+	last := path[0]
+	if err := sendMouse(last, down); err != nil {
+		return err
+	}
 	defer func() {
-		if len(path) > 1 {
-			time.Sleep(8 * time.Millisecond)
+		if len(path) == 1 {
+			time.Sleep(20 * time.Millisecond)
+		} else {
+			time.Sleep(12 * time.Millisecond)
 		}
-		w.Mouse_event(up, 0, 0, 0, 0)
+		_ = sendMouse(last, up)
 	}()
 	if len(path) > 1 {
 		time.Sleep(15 * time.Millisecond)
@@ -453,9 +482,8 @@ func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_
 	delay := 4 * time.Millisecond
 	if len(path) > 2 {
 		stepPx = 8
-		delay = 2 * time.Millisecond
+		delay = 3 * time.Millisecond
 	}
-	last := path[0]
 	for i, to := range path[1:] {
 		from := path[i]
 		delta := to.Sub(from)
@@ -477,7 +505,7 @@ func (g guard) stroke(ctx context.Context, path []image.Point, down, up w.MOUSE_
 				return errors.New("drag interrupted: display changed")
 			}
 			last = from.Add(delta.Mul(j).Div(steps))
-			if ok, _ := w.SetCursorPos(int32(last.X), int32(last.Y)); ok == 0 {
+			if err := sendMouse(last, 0); err != nil {
 				return errors.New("drag failed")
 			}
 			time.Sleep(delay)

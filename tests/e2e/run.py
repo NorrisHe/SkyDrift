@@ -576,7 +576,7 @@ async def run(b, browser, root, name):
                 xs = [pt[0] for st in act[1] for pt in st]
                 ys = [pt[1] for st in act[1] for pt in st]
                 if xs and ys:
-                    hist_entry = f'["draw","{len(act[1])} strokes ({len(xs)} pts) bbox=({min(xs)},{min(ys)})-({max(xs)},{max(ys)})"]'
+                    hist_entry = f'["draw","{len(act[1])} strokes ({len(xs)} pts) center=({(min(xs) + max(xs)) // 2},{(min(ys) + max(ys)) // 2}) bbox=({min(xs)},{min(ys)})-({max(xs)},{max(ys)})"]'
             hist.append(hist_entry)
         frame = None
         if act[0] in ("refused", "failed"):

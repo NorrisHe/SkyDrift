@@ -813,27 +813,38 @@ def normalize_action(raw):
         return None
     # Fix common model typo where a colon is used instead of a comma after the tool name (e.g. ["draw":[...]]).
     s = re.sub(r'^\[\s*"([a-zA-Z_]+)"\s*:', r'["\1",', s)
+    stroke_re = r"\[\s*\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\](?:\s*,\s*\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\])+\s*\]"
     val = None
-    try:
-        val, _ = json.JSONDecoder().raw_decode(s)
-    except ValueError:
-        # Recover valid strokes from ["draw", ...] if the model mismatched a closing bracket or brace.
-        if re.match(r'^[\[\{]\s*"draw"\s*[,:]', s):
-            recovered = []
-            for m in re.finditer(
-                r"\[\s*\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\](?:\s*,\s*\[\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\])+\s*\]",
-                s,
-            ):
-                try:
-                    pts = json.loads(m.group(0))
-                except ValueError:
-                    continue
-                if isinstance(pts, list) and len(pts) >= 2:
-                    recovered.append(pts)
-            if recovered:
-                val = ["draw", recovered]
-        if val is None:
-            return None
+    # Recover bare coordinate stroke lists emitted without the leading "draw" tool name.
+    if re.match(r"^\[\s*\[", s) and not re.match(r'^\[\s*[\[\{]\s*"', s):
+        recovered = []
+        for m in re.finditer(stroke_re, s):
+            try:
+                pts = json.loads(m.group(0))
+            except ValueError:
+                continue
+            if isinstance(pts, list) and len(pts) >= 2:
+                recovered.append(pts)
+        if recovered:
+            val = ["draw", recovered]
+    if val is None:
+        try:
+            val, _ = json.JSONDecoder().raw_decode(s)
+        except ValueError:
+            # Recover valid strokes from ["draw", ...] if the model mismatched a closing bracket or brace.
+            if re.match(r'^[\[\{]\s*"draw"\s*[,:]', s):
+                recovered = []
+                for m in re.finditer(stroke_re, s):
+                    try:
+                        pts = json.loads(m.group(0))
+                    except ValueError:
+                        continue
+                    if isinstance(pts, list) and len(pts) >= 2:
+                        recovered.append(pts)
+                if recovered:
+                    val = ["draw", recovered]
+            if val is None:
+                return None
     # Unwrap nested list-of-actions (e.g. [["key","alt+left"], ...] or [{"draw":...}]) to the first step.
     while isinstance(val, list) and val and isinstance(val[0], (list, dict)):
         val = val[0]
@@ -992,8 +1003,8 @@ async def generate(instruction, text, image, *, allow_thinking=True):
                 "Paint already starts with Brush ready to draw—do NOT click Pencil or fiddle with sliders. "
                 "Finish ONE color at a time: click a color swatch in the Colors palette once, then on the VERY NEXT step NEVER click that color again—immediately draw all strokes of that color in ONE batch action: "
                 '["draw",[[[x1,y1],[x2,y2],...],...]]. '
-                "When drawing subsequent colors, check the already-drawn bounding box in the screenshot and history and place each new part in its proper non-overlapping position (for example, draw a vertical stem extending downward starting from the bottom of the petals and attach leaves on the left/right of the stem—never draw leaves on top of the petals). "
-                'Keep all coordinates inside the white canvas area, draw large clear shapes with smooth 8-14 point curves per petal/circle/leaf, and only return ["done"] after verifying ALL requested colors and parts are clearly visible and properly positioned on the canvas.'
+                "When drawing subsequent colors, check the already-drawn center=(cx,cy) and bbox in history and align the new part directly to it without overlapping (for example, start the vertical green stem at x=cx, y=bottom_y of the petals and extend downward to y<=760 with left/right leaves—never shift x to the color swatch or draw leaves on top of the petals). "
+                'Use only 2 points for a straight line/stem (e.g. [[cx,y1],[cx,y2]]) and 6-10 points per curved petal or leaf; keep all coordinates strictly inside the white canvas (never reaching y=1000). When drawing stems and leaves in the same color, include BOTH the stem AND the leaves in one ["draw",[stem,leaf1,leaf2]] batch (or add the missing leaves on the next step); NEVER return ["done"] if any requested part (e.g. petals or leaves) is still missing from the canvas.'
             )
         else:
             suffix += '\nThe user wants a drawing in Paint. Open Paint first with ["launch","paint"] unless another drawing app is already open; NEVER use ["annotate",...] for picture drawing.'
