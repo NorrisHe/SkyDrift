@@ -33,6 +33,7 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         worker.frames.clear()
+        worker.thumbs.clear()
         worker.drafts.clear()
         worker.steps.clear()
         worker.anim_misses.clear()
@@ -474,3 +475,80 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             worker.choose_thinking(loop_inst, "画一个蓝色的飞机"),
             ("recover", True, 1800),
         )
+        draw_loop_inst = (
+            "Foreground window: 无标题 - 画图\nActions already delivered to Windows:\n"
+            '["draw","6 strokes (35 pts)"]\n["draw","6 strokes (35 pts)"]\nInspect.'
+        )
+        self.assertEqual(
+            worker.choose_thinking(draw_loop_inst, "画一个黑色的小人"),
+            ("recover", True, 280),
+        )
+        # Rename/replace commands should not trigger long-form writing mode.
+        self.assertEqual(
+            worker.choose_thinking("ui", "把这篇文章的主角名字从小明改成阿星"),
+            ("fast", False, 160),
+        )
+
+    async def test_classify_strips_markdown_and_punctuation(self):
+        for raw, expected in [
+            ("**TASK**", "TASK"),
+            ("-> TASK.", "TASK"),
+            ("`PAUSE`", "PAUSE"),
+            ("IGNORE\n", "IGNORE"),
+            ("unexpected prose", "IGNORE"),
+        ]:
+            with patch.object(worker, "chat", AsyncMock(return_value=raw)):
+                self.assertEqual(
+                    await worker.classify("search SGLang", False), expected
+                )
+
+    def test_normalize_action_recovers_type_brace_and_unescaped_quotes(self):
+        self.assertEqual(
+            worker.normalize_action('["type","小明走进森林，开启了冒险。"}'),
+            '["type","小明走进森林，开启了冒险。"]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["type","小明感激地说："我们一起走吧！""]'),
+            '["type","小明感激地说：\\"我们一起走吧！\\""]',
+        )
+        self.assertEqual(
+            worker.normalize_action(
+                '["draw", [[100, 200], [150, 250]], [[200, 200], [250, 250]]]'
+            ),
+            '["draw",[[[100,200],[150,250]],[[200,200],[250,250]]]]',
+        )
+        self.assertEqual(
+            worker.normalize_action('["draw","[[100,200],[150,250]]"]'),
+            '["draw",[[[100,200],[150,250]]]]',
+        )
+        self.assertIsNone(worker.normalize_action('["draw","not-json"]'))
+        self.assertIsNone(worker.normalize_action('["draw"]'))
+        self.assertIsNone(
+            worker.normalize_action(
+                '["draw",[[[240,300],[240,301]],[[240,300],[240,301]]]]'
+            )
+        )
+        # Recover flat coordinate pairs and missing trailing ] in ["draw", ...]
+        self.assertEqual(
+            worker.normalize_action(
+                '["draw",[[[640,300,645,290,655,285]],[[655,315,655,380]]]'
+            ),
+            '["draw",[[[640,300],[645,290],[655,285]],[[655,315],[655,380]]]]',
+        )
+
+    def test_frames_similar_tolerates_tiny_noise_and_rejects_ui_change(self):
+        base = np.full((560, 896, 3), 240, dtype=np.uint8)
+        noisy = base.copy()
+        noisy[10:20, 10:12] = 0  # tiny blinking caret (<0.1% of block)
+        changed = base.copy()
+        changed[100:220, 100:260] = 30  # real UI change
+        img_a = worker.jpeg(worker.Image.fromarray(base))
+        img_b = worker.jpeg(worker.Image.fromarray(noisy))
+        img_c = worker.jpeg(worker.Image.fromarray(changed))
+        da, db, dc = (
+            worker.image_digest(img_a),
+            worker.image_digest(img_b),
+            worker.image_digest(img_c),
+        )
+        self.assertTrue(worker.frames_similar(da, db))
+        self.assertFalse(worker.frames_similar(da, dc))
