@@ -490,6 +490,7 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_classify_strips_markdown_and_punctuation(self):
+        # Ambiguous utterances use VLM classifier and strip markdown/arrows.
         for raw, expected in [
             ("**TASK**", "TASK"),
             ("-> TASK.", "TASK"),
@@ -498,9 +499,46 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             ("unexpected prose", "IGNORE"),
         ]:
             with patch.object(worker, "chat", AsyncMock(return_value=raw)):
-                self.assertEqual(
-                    await worker.classify("search SGLang", False), expected
-                )
+                self.assertEqual(await worker.classify("第一个用户", True), expected)
+
+        # Unambiguous imperative commands fast-path without hitting VLM.
+        with patch.object(
+            worker, "chat", AsyncMock(side_effect=AssertionError("should fast-path"))
+        ):
+            self.assertEqual(
+                await worker.classify(
+                    "Search for S. G. Lang and open the page.", False
+                ),
+                "TASK",
+            )
+            self.assertEqual(
+                await worker.classify("Play Minesweeper and win the game.", False),
+                "TASK",
+            )
+            self.assertEqual(await worker.classify("打开浏览器", False), "TASK")
+            self.assertEqual(await worker.classify("继续", True), "RESUME")
+            self.assertEqual(await worker.classify("嗯嗯", True), "BACKCHANNEL")
+
+    def test_instant_action_shortcuts(self):
+        desktop = 'Foreground: "Desktop"'
+        paint = 'Foreground: "无标题 - 画图 (Paint)"'
+        self.assertEqual(
+            worker.instant_action(desktop, "打开画图，画一朵花"), '["launch","paint"]'
+        )
+        # Already in Paint -> do not shortcut launch again.
+        self.assertIsNone(worker.instant_action(paint, "打开画图，画一朵花"))
+        self.assertEqual(
+            worker.instant_action(desktop, "打开记事本，写一篇500字作文"),
+            '["launch","notepad"]',
+        )
+        self.assertEqual(worker.instant_action(desktop, "向下滚动"), '["scroll",-5]')
+        self.assertEqual(
+            worker.instant_action(desktop, "返回，返回"), '["key","alt+left"]'
+        )
+        self.assertEqual(worker.instant_action(desktop, "清除标注"), '["clear"]')
+        # Never shortcut after step 1.
+        step2 = desktop + '\nActions already delivered to Windows:\n["scroll",-5]'
+        self.assertIsNone(worker.instant_action(step2, "向下滚动"))
 
     def test_normalize_action_recovers_type_brace_and_unescaped_quotes(self):
         self.assertEqual(

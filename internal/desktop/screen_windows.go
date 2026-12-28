@@ -147,13 +147,8 @@ func withMemory(current, old *image.RGBA) *image.RGBA {
 }
 
 type ui struct {
-	api        *w.IUIAutomation
-	walker     *w.IUIAutomationTreeWalker
-	lastHandle w.HWND
-	lastTitle  string
-	lastBounds image.Rectangle
-	lastAt     time.Time
-	lastTree   string
+	api    *w.IUIAutomation
+	walker *w.IUIAutomationTreeWalker
 }
 
 func automation() (*ui, error) {
@@ -259,11 +254,6 @@ func (u *ui) inspect(win window, p *image.Point, activate bool) error {
 	return nil
 }
 
-func (u *ui) invalidate() {
-	u.lastTree = ""
-	u.lastAt = time.Time{}
-}
-
 func (u *ui) snapshot(win window, b image.Rectangle) string {
 	var text strings.Builder
 	var focused *w.IUIAutomationElement
@@ -274,21 +264,12 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 			fmt.Fprintf(&text, "Focused control: %q\n", name)
 		}
 	}
-	now := time.Now()
-	isPaint := strings.Contains(strings.ToLower(win.Title), "paint") || strings.Contains(win.Title, "画图")
-	// Only reuse cached ribbon controls on Paint (invalidated on clicks/keys/scrolls);
-	// browsers and general apps always walk fresh controls within the 25ms budget.
-	if isPaint && u.lastTree != "" && u.lastHandle == win.Handle && u.lastTitle == win.Title && u.lastBounds == b && now.Sub(u.lastAt) < 1500*time.Millisecond {
-		text.WriteString(u.lastTree)
-		return text.String()
-	}
 	var root *w.IUIAutomationElement
 	if u.api.ElementFromHandle(win.Handle, &root) < 0 || root == nil {
 		return text.String()
 	}
 	defer root.Release()
-	var tree strings.Builder
-	deadline := now.Add(25 * time.Millisecond)
+	deadline := time.Now().Add(25 * time.Millisecond)
 	var walk func(*w.IUIAutomationElement, int)
 	walk = func(el *w.IUIAutomationElement, depth int) {
 		if depth > 8 {
@@ -297,7 +278,7 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 		var child *w.IUIAutomationElement
 		u.walker.GetFirstChildElement(el, &child)
 		for child != nil {
-			if time.Now().After(deadline) || tree.Len() > 1400 {
+			if time.Now().After(deadline) || text.Len() > 1400 {
 				child.Release()
 				return
 			}
@@ -306,7 +287,7 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 				if name, ok := label(child); ok && name != "" && len(name) < 160 {
 					p := image.Pt(int(r.Left+r.Right)/2, int(r.Top+r.Bottom)/2)
 					if p.In(b) {
-						fmt.Fprintf(&tree, "%q (%d,%d)\n", name, (p.X-b.Min.X)*1000/b.Dx(), (p.Y-b.Min.Y)*1000/b.Dy())
+						fmt.Fprintf(&text, "%q (%d,%d)\n", name, (p.X-b.Min.X)*1000/b.Dx(), (p.Y-b.Min.Y)*1000/b.Dy())
 					}
 				}
 			}
@@ -318,11 +299,5 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 		}
 	}
 	walk(root, 0)
-	if isPaint {
-		u.lastHandle, u.lastTitle, u.lastBounds, u.lastAt, u.lastTree = win.Handle, win.Title, b, now, tree.String()
-	} else {
-		u.invalidate()
-	}
-	text.WriteString(tree.String())
 	return text.String()
 }

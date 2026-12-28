@@ -142,7 +142,7 @@ func (v *videoSource) stream(ctx context.Context, n Network) error {
 			return ctx.Err()
 		case <-v.burst:
 			fast = true
-			tick.Reset(40 * time.Millisecond)
+			tick.Reset(25 * time.Millisecond)
 		case <-tick.C:
 		}
 		timestamp := v.now()

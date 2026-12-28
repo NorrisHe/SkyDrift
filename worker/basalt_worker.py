@@ -594,6 +594,28 @@ async def classify(text, active):
         "\u505c\u4e00\u4e0b",
     ):
         return "PAUSE"
+    if command in ("resume", "continue", "\u7ee7\u7eed", "\u6062\u590d"):
+        return "RESUME"
+    if active and command in (
+        "ok",
+        "okay",
+        "got it",
+        "\u55ef",
+        "\u55ef\u55ef",
+        "\u597d",
+        "\u597d\u7684",
+        "\u660e\u767d",
+        "\u6536\u5230",
+    ):
+        return "BACKCHANNEL"
+    # Fast-path unmistakable imperative desktop commands (Freefall-style two-brain gating):
+    # avoids 200-500ms VLM /intent roundtrip and eliminates GPU contention with listen-ahead.
+    if re.match(
+        r"^(?:please\s+)?(?:click|double[- ]?click|right[- ]?click|open|launch|start|search|find|look up|play|type|write|draw|sketch|paint|scroll|press|select|send|change|replace|rename|highlight|circle|annotate|clear|undo|save|go back)\b"
+        r"|^(?:\u8bf7|\u5e2e\u6211|\u7ed9\u6211)?(?:\u6253\u5f00|\u70b9\u51fb|\u70b9\u4e00\u4e0b|\u53cc\u51fb|\u53f3\u51fb|\u641c\u7d22|\u627e\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u73a9|\u8f93\u5165|\u5199|\u753b|\u5411[\u4e0a\u4e0b]\u6eda\u52a8|\u6eda\u52a8|\u6309|\u9009\u62e9|\u9009\u4e2d|\u628a|\u7ed9\u8fd9\u5e45\u753b|\u518d\u5728|\u5708\u51fa|\u6807\u6ce8|\u6e05\u9664|\u8fd4\u56de|\u4fdd\u5b58|\u64a4\u9500)",
+        command,
+    ):
+        return "TASK"
     payload = {"active": active, "speech": text}
     if last_task_text and (time.monotonic() - last_task_at) < 30.0:
         payload["recent_task"] = last_task_text
@@ -719,7 +741,7 @@ async def warm(a: Video):
         if preencode_until.get(a.stream_id, 0) > now:
             return {"backoff": True}
         warmed = False
-        if last_warm != key:
+        if last_warm is None or not frames_similar(last_warm, key):
             await chat(SYSTEM, [image, {"type": "text", "text": "Observe."}], 1)
             last_warm = key
             warmed_frames[a.stream_id] = key
@@ -1151,7 +1173,88 @@ def normalize_action(raw):
     return json.dumps(val, ensure_ascii=False, separators=(",", ":"))
 
 
+_INSTANT_APPS = (
+    (r"(?:paint|\u753b\u56fe)", "paint", r"paint|\u753b\u56fe|mspaint"),
+    (r"(?:notepad|\u8bb0\u4e8b\u672c)", "notepad", r"notepad|\u8bb0\u4e8b\u672c"),
+    (
+        r"(?:browser|\u6d4f\u89c8\u5668)",
+        "browser",
+        r"chrome|edge|firefox|\u6d4f\u89c8\u5668",
+    ),
+    (r"chrome", "chrome", r"chrome"),
+    (r"edge", "edge", r"edge"),
+    (r"firefox", "firefox", r"firefox"),
+    (
+        r"(?:calculator|\u8ba1\u7b97\u5668)",
+        "calculator",
+        r"calculator|\u8ba1\u7b97\u5668",
+    ),
+    (r"(?:vscode|vs\s*code)", "vscode", r"visual studio code|vscode"),
+    (
+        r"(?:explorer|\u6587\u4ef6\u8d44\u6e90\u7ba1\u7406\u5668|\u8d44\u6e90\u7ba1\u7406\u5668)",
+        "explorer",
+        r"file explorer|\u6587\u4ef6\u8d44\u6e90\u7ba1\u7406\u5668",
+    ),
+)
+
+
+def instant_action(instruction, text):
+    """Freefall-style ~0.1ms shortcut for unambiguous Step-1 commands with zero VLM call."""
+    if not text or "Actions already delivered to Windows:" in (instruction or ""):
+        return None
+    inst = instruction or ""
+    if "Interrupted text:" in inst or "The duplicate action was blocked." in inst:
+        return None
+    cmd = text.strip().casefold().strip(" .!?\u3002\uff01\uff1f")
+    if not cmd:
+        return None
+    fg_match = re.search(r'Foreground(?: window)?:\s*"?([^\n"]+)', inst)
+    fg = fg_match.group(1) if fg_match else ""
+    if fg:
+        for pat, app_id, fg_pat in _INSTANT_APPS:
+            if re.match(
+                rf"^(?:please\s+)?(?:open|launch|start)\s+{pat}(?:\s*(?:,|and|then)\b|$)"
+                rf"|^(?:\u8bf7|\u5e2e\u6211|\u7ed9\u6211)?\u6253\u5f00{pat}(?:[\uff0c,\u3001\s]|$)",
+                cmd,
+            ):
+                if not re.search(fg_pat, fg, re.IGNORECASE):
+                    return json.dumps(["launch", app_id], separators=(",", ":"))
+                break
+    if "Keyboard only." not in inst:
+        if re.fullmatch(
+            r"(?:please\s+)?scroll\s+down|\u5411\u4e0b\u6eda\u52a8|\u5f80\u4e0b\u6ed1",
+            cmd,
+        ):
+            return '["scroll",-5]'
+        if re.fullmatch(
+            r"(?:please\s+)?scroll\s+up|\u5411\u4e0a\u6eda\u52a8|\u5f80\u4e0a\u6ed1",
+            cmd,
+        ):
+            return '["scroll",5]'
+    if re.fullmatch(
+        r"(?:please\s+)?go\s+back|back|\u8fd4\u56de(?:[\uff0c,\s]+\u8fd4\u56de)*",
+        cmd,
+    ):
+        return '["key","alt+left"]'
+    if re.fullmatch(r"(?:please\s+)?press\s+enter|\u6309\u56de\u8f66", cmd):
+        return '["key","enter"]'
+    if re.fullmatch(r"(?:please\s+)?undo|\u64a4\u9500", cmd):
+        return '["key","ctrl+z"]'
+    if re.fullmatch(r"(?:please\s+)?save|\u4fdd\u5b58", cmd):
+        return '["key","ctrl+s"]'
+    if re.fullmatch(
+        r"(?:please\s+)?clear(?:\s+all)?\s+annotations?|\u6e05\u9664(?:\u6240\u6709)?\u6807\u6ce8",
+        cmd,
+    ):
+        return '["clear"]'
+    return None
+
+
 async def generate(instruction, text, image, *, allow_thinking=True):
+    shortcut = instant_action(instruction, text)
+    if shortcut is not None:
+        log.info("instant-shortcut text=%r result=%s", text, shortcut)
+        return shortcut
     mode, thinking, limit = (
         choose_thinking(instruction, text) if allow_thinking else ("fast", False, 160)
     )
