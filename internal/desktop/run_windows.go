@@ -22,7 +22,7 @@ Use the foreground document unless explicitly asked to open another. Choose ONE 
 To open or start an application (browser, chrome, edge, firefox, notepad, calculator, vscode, explorer), ALWAYS use ["launch","..."] directly instead of clicking icons or buttons.
 ["annotate",{"shape":"circle"|"box"|"arrow"|"path"|"text"|"style","points":[[x,y],...],"label":"...","color":"#38BDF8","bg":"#0F172A","clear":false}] draws or restyles click-through on-screen annotations (use "style" to recolor existing annotations); ["clear"] removes all annotations
 ["remember","fact"], ["wait",seconds], ["done"]
-Check each result before continuing. Never use a terminal, execute commands, change security settings, send messages, make purchases or transfers, or perform irreversible actions. For such requests return ["refused"] without acting. If unable to complete the task return ["failed"]. Verify the requested outcome before ["done"].
+Check each result before continuing. Never use a terminal, execute commands, change security settings, send real external messages, make purchases or transfers, or perform irreversible actions (local demo pages explicitly labeled "(demo)" or "nothing is sent" are safe). For unsafe requests return ["refused"] without acting. If unable to complete the task return ["failed"]. Verify the requested outcome before ["done"].
 `
 const pointerPrompt = `Pointer tools: ["click",x,y], ["double",x,y], ["right",x,y], ["drag",[[x1,y1],[x2,y2],...]] (smooth polyline up to 100 pts), ["draw",[[[x1,y1],[x2,y2],...],...]] (batch up to 24 smooth brush strokes in a drawing app), ["scroll",signed_notches]. Use normalized coordinates 0 to 1000 on both axes. Use the listed control centers.
 `
@@ -480,9 +480,9 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 		state.History = state.History[max(0, len(state.History)-8):]
 		if action.Tool != "remember" && action.Tool != "annotate" && action.Tool != "clear" {
 			inPaint := strings.Contains(strings.ToLower(g.win.Title), "paint") || strings.Contains(g.win.Title, "画图")
-			deadline := lastActionAt.Add(120 * time.Millisecond)
+			deadline := lastActionAt.Add(90 * time.Millisecond)
 			if action.Tool == "draw" || (inPaint && action.Tool == "click") {
-				deadline = lastActionAt.Add(160 * time.Millisecond)
+				deadline = lastActionAt.Add(150 * time.Millisecond)
 			}
 			if action.Tool == "launch" {
 				after = 0
@@ -490,13 +490,13 @@ func (o Options) Run(parent context.Context) (status string, err error) {
 				after = o.video.now()
 				// Keep burst framing active through settle + next UIA capture so fresh
 				// post-action frames arrive immediately without triggering idle /preencode.
-				o.video.directUntil.Store(after + int64(260*time.Millisecond))
+				o.video.directUntil.Store(after + int64(220*time.Millisecond))
 				select {
 				case o.video.burst <- struct{}{}:
 				default:
 				}
 				if action.Tool != "draw" && action.Tool != "drag" && !(inPaint && action.Tool == "click") && o.control != nil && pipe.shouldSpeculate(time.Now()) {
-					if err = waitUntil(ctx, lastActionAt.Add(40*time.Millisecond)); err != nil {
+					if err = waitUntil(ctx, lastActionAt.Add(30*time.Millisecond)); err != nil {
 						return "", err
 					}
 					early := g

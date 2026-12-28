@@ -147,8 +147,13 @@ func withMemory(current, old *image.RGBA) *image.RGBA {
 }
 
 type ui struct {
-	api    *w.IUIAutomation
-	walker *w.IUIAutomationTreeWalker
+	api        *w.IUIAutomation
+	walker     *w.IUIAutomationTreeWalker
+	lastHandle w.HWND
+	lastTitle  string
+	lastBounds image.Rectangle
+	lastAt     time.Time
+	lastTree   string
 }
 
 func automation() (*ui, error) {
@@ -255,11 +260,6 @@ func (u *ui) inspect(win window, p *image.Point, activate bool) error {
 }
 
 func (u *ui) snapshot(win window, b image.Rectangle) string {
-	var root *w.IUIAutomationElement
-	if u.api.ElementFromHandle(win.Handle, &root) < 0 || root == nil {
-		return ""
-	}
-	defer root.Release()
 	var text strings.Builder
 	var focused *w.IUIAutomationElement
 	if u.api.GetFocusedElement(&focused) >= 0 && focused != nil {
@@ -269,16 +269,31 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 			fmt.Fprintf(&text, "Focused control: %q\n", name)
 		}
 	}
-	deadline := time.Now().Add(60 * time.Millisecond)
+	now := time.Now()
+	ttl := 250 * time.Millisecond
+	if strings.Contains(strings.ToLower(win.Title), "paint") || strings.Contains(win.Title, "画图") {
+		ttl = 1500 * time.Millisecond
+	}
+	if u.lastTree != "" && u.lastHandle == win.Handle && u.lastTitle == win.Title && u.lastBounds == b && now.Sub(u.lastAt) < ttl {
+		text.WriteString(u.lastTree)
+		return text.String()
+	}
+	var root *w.IUIAutomationElement
+	if u.api.ElementFromHandle(win.Handle, &root) < 0 || root == nil {
+		return text.String()
+	}
+	defer root.Release()
+	var tree strings.Builder
+	deadline := now.Add(25 * time.Millisecond)
 	var walk func(*w.IUIAutomationElement, int)
 	walk = func(el *w.IUIAutomationElement, depth int) {
-		if depth > 10 {
+		if depth > 8 {
 			return
 		}
 		var child *w.IUIAutomationElement
 		u.walker.GetFirstChildElement(el, &child)
 		for child != nil {
-			if time.Now().After(deadline) || text.Len() > 1400 {
+			if time.Now().After(deadline) || tree.Len() > 1400 {
 				child.Release()
 				return
 			}
@@ -287,7 +302,7 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 				if name, ok := label(child); ok && name != "" && len(name) < 160 {
 					p := image.Pt(int(r.Left+r.Right)/2, int(r.Top+r.Bottom)/2)
 					if p.In(b) {
-						fmt.Fprintf(&text, "%q (%d,%d)\n", name, (p.X-b.Min.X)*1000/b.Dx(), (p.Y-b.Min.Y)*1000/b.Dy())
+						fmt.Fprintf(&tree, "%q (%d,%d)\n", name, (p.X-b.Min.X)*1000/b.Dx(), (p.Y-b.Min.Y)*1000/b.Dy())
 					}
 				}
 			}
@@ -299,5 +314,7 @@ func (u *ui) snapshot(win window, b image.Rectangle) string {
 		}
 	}
 	walk(root, 0)
+	u.lastHandle, u.lastTitle, u.lastBounds, u.lastAt, u.lastTree = win.Handle, win.Title, b, now, tree.String()
+	text.WriteString(u.lastTree)
 	return text.String()
 }
